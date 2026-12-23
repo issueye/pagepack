@@ -1,0 +1,61 @@
+# PagePack
+
+把网页打包成独立桌面程序的工具。Go + [egoist/mygo](https://github.com/egoist/mygo) +
+[Cyenoch/mygoui](https://cyenoch.github.io/mygoui)（uiarc 组件）。
+
+> 版本说明：mygoui v0.6.0 要求 mygo **v1.0.0-beta.14**，与 MailPrune 使用的
+> v0.10.0 不兼容，本项目按 mygoui 的要求锁定 beta.14。WebView 能力
+> （Edge UA、代理注入、下载、Session 持久化、弹窗同窗、相机权限）沿用
+> webview-probe 在 v0.10.0 上实测验证的实现，beta.14 的对应 API 兼容。
+
+## 原理：单二进制双模式
+
+同一个二进制两种模式，靠尾部配置块区分：
+
+- **构建器模式**（无内嵌配置）：mygoui 原生 UI 表单，填应用名、起始 URL、
+  窗口宽高、图标、UserAgent、代理、地址栏/托盘/单实例开关，点「打包」
+  生成目标 exe。
+- **应用模式**（有内嵌配置）：WebView 打开配置的 URL，标题/图标/代理/
+  下载/UA/Session 按配置运行。
+
+打包 = 复制自身二进制 + 尾部追加配置块 `[JSON][uint32 长度][PAGEPACK]`。
+运行时从自身文件尾部读配置。重新打包会先剥离旧配置，不叠加。
+
+## 用法
+
+构建器：直接运行 `pagepack.exe`，填表 → 选输出路径 → 打包。
+
+CLI（隐藏参数，自动化用）：
+
+```sh
+pagepack -pack -name Muse -url https://muse.ai -out Muse.exe \
+  -proxy-type http -proxy-host 127.0.0.1 -proxy-port 7897
+pagepack -inspect Muse.exe   # 查看尾部配置
+```
+
+## 已验证的 WebView 行为
+
+- 默认标准 Edge UA：嵌入式 UA 可能被站点白屏拦截（muse.ai 实测）。
+- 代理在 WebView 创建前注入：Windows 走 WebView2
+  `--proxy-server`，HTTP 代理认证经 407 应答；代理失败明示报错，
+  不静默直连。
+- 下载：Untrusted 页面必须注册下载处理，否则 mygo 取消下载；
+  本工具已注册，保存到系统「下载」目录、重名编号。
+- Session 按应用名+URL 隔离持久化，Cookie/登录态重启保留。
+- 弹窗/OAuth 跳转同窗打开；相机/麦克风只放行起始站点及子域。
+
+## 限制
+
+- **exe 文件图标改不了**：它是构建时 PE 资源，尾部配置无法替换。
+  配置图标只用于窗口与托盘图标。要换文件图标需在构建 PagePack
+  本身时嵌入资源（参考 MailPrune 的 genicon syso 流程）。
+- **SOCKS5 认证不支持**：Chromium/WebView2 不支持 SOCKS5
+  用户名密码认证；带认证的 SOCKS5 先经本地工具（如 Clash 本地
+  端口）转发为无认证。HTTP 代理认证可直接填。
+- **macOS 代理**：WKWebView 不读环境变量，mygo 未暴露代理配置，
+  macOS 上走系统代理，配置里的代理不生效。
+- **未签名**：生成的 exe 未做代码签名，Windows SmartScreen /
+  macOS Gatekeeper 首次运行需手动放行。
+- **代理密码明文**：写进生成程序的尾部配置（JSON），拿到文件
+  即可读出。带凭据的产物不要分享给他人。
+- Windows 需 WebView2 Runtime（Win10/11 一般自带）。

@@ -1,0 +1,76 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+)
+
+func main() {
+	// 隐藏 CLI：自动化打包与自检（构建器 UI 是主入口）。
+	pack := flag.Bool("pack", false, "CLI 打包模式")
+	inspect := flag.String("inspect", "", "读取并打印指定文件的尾部配置")
+	name := flag.String("name", "Muse", "应用名")
+	urlFlag := flag.String("url", "https://muse.ai", "起始 URL")
+	out := flag.String("out", "", "输出路径")
+	width := flag.Int("width", 1180, "窗口宽")
+	height := flag.Int("height", 800, "窗口高")
+	proxyType := flag.String("proxy-type", "direct", "direct/http/socks5")
+	proxyHost := flag.String("proxy-host", "127.0.0.1", "代理主机")
+	proxyPort := flag.Int("proxy-port", 7890, "代理端口")
+	proxyUser := flag.String("proxy-user", "", "代理用户名")
+	proxyPass := flag.String("proxy-pass", "", "代理密码")
+	showBar := flag.Bool("address-bar", false, "显示地址栏")
+	tray := flag.Bool("tray", true, "托盘+关窗最小化")
+	single := flag.Bool("single", true, "单实例")
+	base := flag.String("base", "", "打包底座二进制（默认自身）")
+	flag.Parse()
+
+	if *inspect != "" {
+		cfg, err := readTailConfig(*inspect)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if cfg == nil {
+			fmt.Println("无尾部配置（构建器模式）")
+			return
+		}
+		fmt.Printf("name=%s url=%s size=%dx%d proxy=%s addressBar=%v tray=%v single=%v icon=%dB\n",
+			cfg.Name, cfg.URL, cfg.Width, cfg.Height, cfg.Proxy.summary(),
+			cfg.ShowAddressBar, cfg.Tray, cfg.SingleInstance, len(cfg.IconPNG))
+		return
+	}
+	if *pack {
+		if *out == "" {
+			fmt.Fprintln(os.Stderr, "-pack 需要 -out")
+			os.Exit(2)
+		}
+		cfg := AppConfig{Name: *name, URL: *urlFlag, Width: *width, Height: *height,
+			ShowAddressBar: *showBar, Tray: *tray, SingleInstance: *single,
+			Proxy: ProxyConfig{Type: ProxyType(*proxyType), Host: *proxyHost,
+				Port: *proxyPort, Username: *proxyUser, Password: *proxyPass}}
+		var size int64
+		var err error
+		if *base != "" {
+			size, err = packAppFrom(*base, cfg, *out)
+		} else {
+			size, err = packApp(cfg, *out)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "打包失败：", err)
+			os.Exit(1)
+		}
+		fmt.Printf("打包成功：%s（%.1f MiB）\n", *out, float64(size)/(1<<20))
+		return
+	}
+
+	exe, err := os.Executable()
+	if err == nil {
+		if cfg, err := readTailConfig(exe); err == nil && cfg != nil {
+			runApp(*cfg)
+			return
+		}
+	}
+	runBuilder()
+}
