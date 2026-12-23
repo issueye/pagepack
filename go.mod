@@ -3,12 +3,12 @@ module github.com/learningdog1/pagepack
 go 1.27.3
 
 require (
+	github.com/Cyenoch/mygoicons v0.5.0
 	github.com/Cyenoch/mygoui v0.6.0
 	github.com/egoist/mygo v1.0.0-beta.14
 )
 
 require (
-	github.com/Cyenoch/mygoicons v0.5.0 // indirect
 	github.com/Cyenoch/mygostack v0.6.0 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
