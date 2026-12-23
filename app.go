@@ -268,7 +268,7 @@ func (st *appState) view(appearance *kit.Appearance) {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1),
 			s.Dynamic(func() s.Attr { return s.Background(tokens().Background) })).Children(func() {
 			kit.TitleBar(kit.TitleBarOptions{
-				MinHeight: 46,
+				MinHeight: 38,
 				Leading: func() {
 					ui.Row().BaseStyle(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Icon(lucide.Globe()).BaseStyle(s.Size(15)).
@@ -285,7 +285,7 @@ func (st *appState) view(appearance *kit.Appearance) {
 						Variant: kit.Secondary, Size: kit.Small,
 						Override: kit.Override{
 							Leading: func() { ui.Icon(lucide.RefreshCw()).BaseStyle(s.Size(13)).AccessHidden(true) },
-							Style:   []s.Attr{s.MinHeight(30), s.Height(30), s.Radius(999)},
+							Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
 						},
 					}).OnClick(func() {
 						if st.wv != nil {
@@ -295,7 +295,7 @@ func (st *appState) view(appearance *kit.Appearance) {
 				},
 			})
 			if st.cfg.ShowAddressBar {
-				ui.Row().Style(s.Padding(10, 12, 0, 12), s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(s.Padding(6, 12, 0, 12), s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 					kit.Button("后退", kit.ButtonOptions{Variant: kit.Ghost, Size: kit.Small}).
 						OnClick(func() {
 							if st.wv != nil {
@@ -313,7 +313,7 @@ func (st *appState) view(appearance *kit.Appearance) {
 					})
 					kit.Button("前往", kit.ButtonOptions{
 						Variant: kit.Primary, Size: kit.Small,
-						Override: kit.Override{Style: []s.Attr{s.MinHeight(30), s.Height(30), s.Radius(999)}},
+						Override: kit.Override{Style: []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)}},
 					}).OnClick(func() {
 						u, err := normalizeURL(st.address.Peek())
 						if err != nil {
@@ -329,7 +329,7 @@ func (st *appState) view(appearance *kit.Appearance) {
 			}
 			// 内容区白卡片：WebView 填满，圆角裁切。
 			ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
-				s.Padding(12)).Children(func() {
+				s.Padding(8, 12, 12, 12)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Radius(12),
 					s.BorderWidth(1),
 					s.Dynamic(func() s.Attr {

@@ -274,7 +274,7 @@ func (b *builderState) view(appearance *kit.Appearance) {
 			SidebarCollapsed: b.collapsed,
 			CompactWidth:     860,
 			StartBar: kit.TitleBarOptions{
-				MinHeight: 46,
+				MinHeight: 38,
 				Leading: func() {
 					ui.Row().BaseStyle(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7)).Children(func() {
 						ui.Icon(lucide.Package()).BaseStyle(s.Size(15)).
@@ -285,7 +285,7 @@ func (b *builderState) view(appearance *kit.Appearance) {
 				},
 			},
 			TitleBar: kit.TitleBarOptions{
-				MinHeight: 46,
+				MinHeight: 38,
 				Leading: func() {
 					kit.SidebarToggle(b.collapsed, "切换侧边栏", kit.Override{})
 					ui.Row().BaseStyle(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -305,7 +305,7 @@ func (b *builderState) view(appearance *kit.Appearance) {
 							Variant: kit.Primary, Size: kit.Small,
 							Override: kit.Override{
 								Leading: func() { ui.Icon(lucide.PackageOpen()).BaseStyle(s.Size(13)).AccessHidden(true) },
-								Style:   []s.Attr{s.MinHeight(30), s.Height(30), s.Radius(9)},
+								Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(9)},
 							},
 						}).OnClick(b.pack)
 					})
@@ -453,7 +453,7 @@ func (b *builderState) newPage() {
 						Variant: kit.Primary, Size: kit.Small,
 						Override: kit.Override{
 							Leading: func() { ui.Icon(lucide.PackageOpen()).BaseStyle(s.Size(13)).AccessHidden(true) },
-							Style:   []s.Attr{s.MinHeight(30), s.Height(30), s.Radius(9)},
+							Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(9)},
 						},
 					}).OnClick(b.pack)
 				})
