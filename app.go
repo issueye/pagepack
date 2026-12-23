@@ -8,8 +8,12 @@ import (
 	"image/color"
 	"image/png"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/Cyenoch/mygoicons/lucide"
 	kit "github.com/Cyenoch/mygoui/uiarc"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -39,11 +43,36 @@ func sessionName(cfg AppConfig) string {
 }
 
 type appState struct {
-	cfg     AppConfig
-	win     *mygo.Window
-	wv      *mygo.WebView
+	cfg AppConfig
+	win *mygo.Window
+	wv  *mygo.WebView
+	// ready 必须用信号：beta.14 的保留模式视图只运行一次，
+	// WebView 在窗口创建后才建好，普通字段 if 判断永远停在
+	// 创建前的 nil 分支（打包应用白屏根因）。
+	ready   *ui.Signal[bool]
 	address *ui.Signal[string]
 	status  *ui.Signal[string]
+}
+
+// logLine 把加载事件追加到 exe 同目录 pagepack-app.log（不含凭据），
+// 白屏/失败时可查，不静默。
+func (st *appState) logLine(msg string) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(exe), "pagepack-app.log"),
+		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.RFC3339), msg)
+}
+
+func (st *appState) setStatus(msg string) {
+	st.status.Set(msg)
+	st.logLine(msg)
 }
 
 // proxyAuthMatches 判断认证请求是否来自配置的 HTTP 代理：
@@ -75,9 +104,9 @@ func runApp(cfg AppConfig) {
 	// 单实例锁按应用名区分：用应用名+URL 哈希命名，避免不同目录下
 	// 同名的打包应用互相挡住（与会话隔离同一标识）。
 	mygo.App.SetName(sessionName(cfg))
-	st := &appState{cfg: cfg,
+	st := &appState{cfg: cfg, ready: ui.NewSignal(false),
 		address: ui.NewSignal(cfg.URL),
-		status:  ui.NewSignal("代理：" + cfg.Proxy.summary())}
+		status:  ui.NewSignal("正在加载 " + cfg.URL + "｜代理：" + cfg.Proxy.summary())}
 	if cfg.SingleInstance {
 		// 第二次启动时唤醒已有窗口（可能缩在托盘里）。
 		mygo.App.OnSecondInstance(func([]string, string) {
@@ -91,13 +120,16 @@ func runApp(cfg AppConfig) {
 		}
 	}
 	applyProxyEnv(cfg.Proxy)
-	appearance := kit.NewAppearance(false, kit.Neutral)
+	st.logLine("启动 " + cfg.Name + " " + cfg.URL + " 代理：" + cfg.Proxy.summary())
 	mygo.App.WhenReady(func() {
-		win := mygo.NewWindow(mygo.WindowOptions{
+		// 深浅色跟随系统（与构建器一致）。
+		appearance := kit.NewAppearance(mygo.Theme.IsDark(), kit.Neutral)
+		mygo.Theme.OnUpdated(func() { appearance.Dark.Set(mygo.Theme.IsDark()) })
+		win := mygo.NewWindow(kit.WindowOptions(kit.WindowChrome{
 			Title: cfg.Name, Width: cfg.Width, Height: cfg.Height,
-			MinWidth: 480, MinHeight: 360,
+			MinWidth: 480, MinHeight: 360, Appearance: appearance,
 			Content: ui.View(func() { st.view(appearance) }),
-		})
+		}))
 		st.win = win
 		icon := cfg.IconPNG
 		if len(icon) == 0 {
@@ -109,6 +141,11 @@ func runApp(cfg AppConfig) {
 		// 否则窗口隐藏后没有入口唤回，只能杀进程。
 		if cfg.Tray && st.setupTray(icon) {
 			win.OnClose(func(e *mygo.CloseEvent) {
+				// 退出（托盘「退出」/系统退出）时 Quitting=true，
+				// 绝不能拦截，否则 Quit 被取消、进程退不掉。
+				if !shouldHideOnClose(e.Quitting) {
+					return
+				}
 				e.PreventDefault()
 				win.Hide()
 			})
@@ -117,13 +154,19 @@ func runApp(cfg AppConfig) {
 	_ = mygo.App.Run()
 }
 
+// shouldHideOnClose：普通关窗隐藏到托盘；应用退出时绝不拦截，
+// 否则托盘「退出」会被 OnClose 取消、进程退不掉。
+func shouldHideOnClose(quitting bool) bool { return !quitting }
+
 // setupTray 创建托盘，成功返回 true；失败返回 false，调用方
 // 不得拦截关窗（关窗即退出）。
 func (st *appState) setupTray(icon []byte) bool {
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "打开 " + st.cfg.Name, Click: func(*mygo.MenuItem, *mygo.Window) {
-			st.win.Show()
-			st.win.Focus()
+			if st.win != nil {
+				st.win.Show()
+				st.win.Focus()
+			}
 		}},
 		{Label: "刷新", Click: func(*mygo.MenuItem, *mygo.Window) {
 			if st.wv != nil {
@@ -137,16 +180,21 @@ func (st *appState) setupTray(icon []byte) bool {
 	if err != nil {
 		// 托盘不可用（如无 StatusNotifier 的 Linux）降级：
 		// 关窗即退出，不困住用户。
-		st.status.Set("托盘不可用，关窗将退出：" + err.Error())
+		st.setStatus("托盘不可用，关窗将退出：" + err.Error())
 		return false
 	}
-	tray.OnClick(func() { st.win.Show(); st.win.Focus() })
+	tray.OnClick(func() {
+		if st.win != nil {
+			st.win.Show()
+			st.win.Focus()
+		}
+	})
 	return true
 }
 
 func (st *appState) setupWebView(win *mygo.Window) {
 	if !mygo.WebViewAvailable() {
-		st.status.Set("系统 WebView 不可用（Windows 需 WebView2 Runtime）")
+		st.setStatus("系统 WebView 不可用（Windows 需 WebView2 Runtime）")
 		return
 	}
 	wv, err := win.NewWebView(mygo.WebViewOptions{
@@ -159,12 +207,13 @@ func (st *appState) setupWebView(win *mygo.Window) {
 		},
 	})
 	if err != nil {
-		st.status.Set("创建 WebView 失败：" + err.Error())
+		st.setStatus("创建 WebView 失败：" + err.Error())
 		return
 	}
 	st.wv = wv
+	st.ready.Set(true) // 触发保留模式视图把 WebView 放进内容区
 	page := wv.Page()
-	registerDownloads(page, func(msg string) { st.status.Set(msg) })
+	registerDownloads(page, func(msg string) { st.setStatus(msg) })
 	// HTTP 代理认证应答 407（Windows 上 IsProxy 恒 false，靠主机+端口匹配）。
 	page.SetAuthHandler(func(req mygo.AuthRequest) mygo.AuthResponse {
 		p := st.cfg.Proxy
@@ -190,22 +239,63 @@ func (st *appState) setupWebView(win *mygo.Window) {
 	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
 		return permissionAllowed(homeHost, req)
 	})
+	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
+		st.setStatus("正在加载 " + e.URL + "｜代理：" + st.cfg.Proxy.summary())
+	})
 	page.OnDidNavigate(func(u string) { st.address.Set(u) })
 	page.OnDidFinishLoad(func() {
-		st.status.Set("已加载｜代理：" + st.cfg.Proxy.summary())
+		st.setStatus("已加载｜代理：" + st.cfg.Proxy.summary())
+	})
+	page.OnRenderProcessGone(func(reason string) {
+		st.setStatus("页面渲染进程退出：" + reason + "（点刷新重试）")
 	})
 	page.OnDidFailLoad(func(e *mygo.LoadError) {
 		// 代理失败明示，不静默直连重试。
-		st.status.Set(fmt.Sprintf("加载失败（%d）：%s（代理：%s，不会自动直连）",
+		st.setStatus(fmt.Sprintf("加载失败（%d）：%s（代理：%s，不会自动直连）",
 			e.Code, e.Description, st.cfg.Proxy.summary()))
 	})
 }
 
+// view 是打包应用界面，沿用构建器的看板风格：浅灰底、白卡片、
+// 细边框、胶囊按钮、克制排版。地址栏关闭时只留极简顶栏。
 func (st *appState) view(appearance *kit.Appearance) {
+	tokens := kit.CurrentTokens()
+	host := st.cfg.URL
+	if u, err := url.Parse(st.cfg.URL); err == nil && u.Host != "" {
+		host = u.Host
+	}
 	kit.KitProvider(appearance, func() {
-		ui.Column().Style(s.Grow(1)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1),
+			s.Dynamic(func() s.Attr { return s.Background(tokens().Background) })).Children(func() {
+			kit.TitleBar(kit.TitleBarOptions{
+				MinHeight: 46,
+				Leading: func() {
+					ui.Row().BaseStyle(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Icon(lucide.Globe()).BaseStyle(s.Size(15)).
+							Style(s.TextColor(func() s.Color { return tokens().Foreground })).AccessHidden(true)
+						ui.Text(st.cfg.Name).
+							BaseStyle(s.FontSize(13.5), s.FontWeight(kit.TypeScale.HeadingWeight), s.SingleLine(true)).
+							Style(s.TextColor(func() s.Color { return tokens().Foreground }))
+						kit.BadgeWith(host, kit.BadgeOptions{Pill: true})
+					})
+				},
+				Trailing: func() {
+					kit.BadgeWith("代理："+st.cfg.Proxy.summary(), kit.BadgeOptions{Pill: true})
+					kit.Button("刷新", kit.ButtonOptions{
+						Variant: kit.Secondary, Size: kit.Small,
+						Override: kit.Override{
+							Leading: func() { ui.Icon(lucide.RefreshCw()).BaseStyle(s.Size(13)).AccessHidden(true) },
+							Style:   []s.Attr{s.MinHeight(30), s.Height(30), s.Radius(999)},
+						},
+					}).OnClick(func() {
+						if st.wv != nil {
+							st.wv.Page().Reload()
+						}
+					})
+				},
+			})
 			if st.cfg.ShowAddressBar {
-				ui.Row().Style(s.Padding(8), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Padding(10, 12, 0, 12), s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 					kit.Button("后退", kit.ButtonOptions{Variant: kit.Ghost, Size: kit.Small}).
 						OnClick(func() {
 							if st.wv != nil {
@@ -218,17 +308,16 @@ func (st *appState) view(appearance *kit.Appearance) {
 								st.wv.Page().GoForward()
 							}
 						})
-					kit.Button("刷新", kit.ButtonOptions{Variant: kit.Ghost, Size: kit.Small}).
-						OnClick(func() {
-							if st.wv != nil {
-								st.wv.Page().Reload()
-							}
-						})
-					kit.TextInput(st.address, kit.InputOptions{Label: "地址", Placeholder: "https://…"})
-					kit.Button("前往", kit.ButtonOptions{Size: kit.Small}).OnClick(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+						kit.TextInput(st.address, kit.InputOptions{Label: "地址", Placeholder: "https://…"})
+					})
+					kit.Button("前往", kit.ButtonOptions{
+						Variant: kit.Primary, Size: kit.Small,
+						Override: kit.Override{Style: []s.Attr{s.MinHeight(30), s.Height(30), s.Radius(999)}},
+					}).OnClick(func() {
 						u, err := normalizeURL(st.address.Peek())
 						if err != nil {
-							st.status.Set(err.Error())
+							st.setStatus(err.Error())
 							return
 						}
 						st.address.Set(u)
@@ -237,15 +326,30 @@ func (st *appState) view(appearance *kit.Appearance) {
 						}
 					})
 				})
-				kit.Separator()
 			}
-			if st.wv != nil {
-				ui.WebView(st.wv).Style(s.Grow(1))
-			} else {
-				ui.Text(st.status)
-			}
-			kit.Separator()
-			ui.Text(st.status).Style(s.Padding(4, 10), s.FontSize(11))
+			// 内容区白卡片：WebView 填满，圆角裁切。
+			ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+				s.Padding(12)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Radius(12),
+					s.BorderWidth(1),
+					s.Dynamic(func() s.Attr {
+						t := tokens()
+						return s.Of(s.Background(t.Surface), s.BorderColor(t.Border))
+					})).Children(func() {
+					ui.Show(st.ready, func() {
+						ui.WebView(st.wv).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Radius(12))
+					}, func() {
+						ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center),
+							s.Padding(24), s.Gap(8)).Children(func() {
+							ui.Text(st.status).BaseStyle(s.FontSize(13)).
+								Style(s.TextColor(func() s.Color { return tokens().TextSecondary }))
+						})
+					})
+				})
+			})
+			kit.StatusBar("状态", func() {
+				ui.Text(st.status).BaseStyle(s.FontSize(11.5), s.SingleLine(true), s.MinWidth(0))
+			})
 		})
 	})
 }

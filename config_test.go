@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,5 +95,16 @@ func TestSanitizeDownloadName(t *testing.T) {
 	}
 	if got := sanitizeDownloadName(`a<b>c.txt`); got != "a_b_c.txt" {
 		t.Fatal(got)
+	}
+}
+
+func TestPackWriteErrorHint(t *testing.T) {
+	err := packWriteError(fs.ErrPermission, "Muse.exe")
+	if !strings.Contains(err.Error(), "关闭正在运行的同名应用") {
+		t.Fatal(err)
+	}
+	other := errors.New("disk full")
+	if packWriteError(other, "x.exe") != other {
+		t.Fatal("其它错误应原样返回")
 	}
 }

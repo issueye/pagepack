@@ -6,7 +6,9 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -241,7 +243,7 @@ func packAppFrom(base string, cfg AppConfig, outPath string) (int64, error) {
 		return 0, err
 	}
 	if err := os.WriteFile(outPath, packed, 0o755); err != nil {
-		return 0, err
+		return 0, packWriteError(err, outPath)
 	}
 	return int64(len(packed)), nil
 }
@@ -279,4 +281,17 @@ func applyProxyEnv(p ProxyConfig) {
 			_ = os.Setenv(k, arg)
 		}
 	}
+}
+
+// packWriteError 把写输出失败翻译成可读提示：输出文件正被运行
+// 占用（Windows 上覆盖运行中的 exe 会被拒）是最常见原因。
+func packWriteError(err error, outPath string) error {
+	msg := err.Error()
+	if errors.Is(err, fs.ErrPermission) ||
+		strings.Contains(msg, "being used by another process") ||
+		strings.Contains(msg, "Access is denied") ||
+		strings.Contains(msg, "text file busy") {
+		return fmt.Errorf("无法写入 %s：文件可能正被占用，请先关闭正在运行的同名应用（或换一个输出路径）后重试", outPath)
+	}
+	return err
 }

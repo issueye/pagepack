@@ -64,3 +64,12 @@ func TestSessionNameDistinguishesApps(t *testing.T) {
 		t.Fatal("同名不同 URL 的应用标识应不同（单实例锁/会话不串扰）")
 	}
 }
+
+func TestShouldHideOnClose(t *testing.T) {
+	if !shouldHideOnClose(false) {
+		t.Fatal("普通关窗应隐藏到托盘")
+	}
+	if shouldHideOnClose(true) {
+		t.Fatal("退出时不得拦截关窗")
+	}
+}
