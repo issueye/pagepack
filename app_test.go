@@ -1,0 +1,66 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo"
+)
+
+func TestProxyAuthMatchesHostAndPort(t *testing.T) {
+	p := ProxyConfig{Type: ProxyHTTP, Host: "127.0.0.1", Port: 7897, Username: "u", Password: "pw"}
+	if !proxyAuthMatches(p, mygo.AuthRequest{Host: "127.0.0.1", Port: 7897}) {
+		t.Fatal("主机+端口都匹配应应答")
+	}
+	if proxyAuthMatches(p, mygo.AuthRequest{Host: "127.0.0.1", Port: 8080}) {
+		t.Fatal("同主机不同端口不得给凭据")
+	}
+	if proxyAuthMatches(p, mygo.AuthRequest{Host: "example.com", Port: 7897}) {
+		t.Fatal("不同主机不得给凭据")
+	}
+	socks := p
+	socks.Type = ProxySOCKS5
+	if proxyAuthMatches(socks, mygo.AuthRequest{Host: "127.0.0.1", Port: 7897}) {
+		t.Fatal("SOCKS5 不走 HTTP 认证应答")
+	}
+	noUser := p
+	noUser.Username = ""
+	if proxyAuthMatches(noUser, mygo.AuthRequest{Host: "127.0.0.1", Port: 7897}) {
+		t.Fatal("无用户名不应答")
+	}
+}
+
+func TestPermissionAllowed(t *testing.T) {
+	cam := []mygo.Permission{mygo.PermissionCamera, mygo.PermissionMicrophone}
+	if !permissionAllowed("muse.ai", mygo.PermissionRequest{Permissions: cam, Origin: "https://muse.ai"}) {
+		t.Fatal("起始站点 https 相机/麦克风应放行")
+	}
+	if !permissionAllowed("muse.ai", mygo.PermissionRequest{Permissions: cam, Origin: "https://www.muse.ai"}) {
+		t.Fatal("子域 https 应放行")
+	}
+	if permissionAllowed("muse.ai", mygo.PermissionRequest{Permissions: cam, Origin: "http://muse.ai"}) {
+		t.Fatal("http 来源不放行")
+	}
+	if permissionAllowed("muse.ai", mygo.PermissionRequest{
+		Permissions: []mygo.Permission{mygo.PermissionGeolocation}, Origin: "https://muse.ai"}) {
+		t.Fatal("定位不自动放行")
+	}
+	if permissionAllowed("muse.ai", mygo.PermissionRequest{
+		Permissions: []mygo.Permission{mygo.PermissionCamera, mygo.PermissionNotifications},
+		Origin:      "https://muse.ai"}) {
+		t.Fatal("混入通知权限不放行")
+	}
+	if permissionAllowed("muse.ai", mygo.PermissionRequest{Permissions: cam, Origin: "https://evil-muse.ai"}) {
+		t.Fatal("仿冒域名不放行")
+	}
+	if permissionAllowed("", mygo.PermissionRequest{Permissions: cam, Origin: "https://muse.ai"}) {
+		t.Fatal("无起始站点不放行")
+	}
+}
+
+func TestSessionNameDistinguishesApps(t *testing.T) {
+	a := sessionName(AppConfig{Name: "Muse", URL: "https://muse.ai"})
+	b := sessionName(AppConfig{Name: "Muse", URL: "https://example.com"})
+	if a == b {
+		t.Fatal("同名不同 URL 的应用标识应不同（单实例锁/会话不串扰）")
+	}
+}

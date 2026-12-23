@@ -46,14 +46,51 @@ type appState struct {
 	status  *ui.Signal[string]
 }
 
-func runApp(cfg AppConfig) {
-	if cfg.SingleInstance && !mygo.App.RequestSingleInstanceLock() {
-		return // 已有实例在运行，命令行已转交它
+// proxyAuthMatches 判断认证请求是否来自配置的 HTTP 代理：
+// 主机与端口都匹配才应答，避免同主机名其它端口的服务骗走凭据。
+func proxyAuthMatches(p ProxyConfig, req mygo.AuthRequest) bool {
+	return p.Type == ProxyHTTP && p.Username != "" &&
+		strings.EqualFold(req.Host, strings.TrimSpace(p.Host)) && req.Port == p.Port
+}
+
+// permissionAllowed 只放行起始站点及其子域在 https 下申请的
+// 相机/麦克风；定位、通知等不自动放行，http 来源不放行。
+func permissionAllowed(homeHost string, req mygo.PermissionRequest) bool {
+	if homeHost == "" || len(req.Permissions) == 0 {
+		return false
 	}
-	applyProxyEnv(cfg.Proxy)
+	for _, perm := range req.Permissions {
+		if perm != mygo.PermissionCamera && perm != mygo.PermissionMicrophone {
+			return false
+		}
+	}
+	u, err := url.Parse(req.Origin)
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	return u.Hostname() == homeHost || strings.HasSuffix(u.Hostname(), "."+homeHost)
+}
+
+func runApp(cfg AppConfig) {
+	// 单实例锁按应用名区分：用应用名+URL 哈希命名，避免不同目录下
+	// 同名的打包应用互相挡住（与会话隔离同一标识）。
+	mygo.App.SetName(sessionName(cfg))
 	st := &appState{cfg: cfg,
 		address: ui.NewSignal(cfg.URL),
 		status:  ui.NewSignal("代理：" + cfg.Proxy.summary())}
+	if cfg.SingleInstance {
+		// 第二次启动时唤醒已有窗口（可能缩在托盘里）。
+		mygo.App.OnSecondInstance(func([]string, string) {
+			if st.win != nil {
+				st.win.Show()
+				st.win.Focus()
+			}
+		})
+		if !mygo.App.RequestSingleInstanceLock() {
+			return // 已有实例在运行，命令行已转交它
+		}
+	}
+	applyProxyEnv(cfg.Proxy)
 	appearance := kit.NewAppearance(false, kit.Neutral)
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
@@ -68,8 +105,9 @@ func runApp(cfg AppConfig) {
 		}
 		_ = win.SetIcon(icon)
 		st.setupWebView(win)
-		if cfg.Tray {
-			st.setupTray(icon)
+		// 只有托盘创建成功才拦截关窗最小化；托盘失败时关窗即退出，
+		// 否则窗口隐藏后没有入口唤回，只能杀进程。
+		if cfg.Tray && st.setupTray(icon) {
 			win.OnClose(func(e *mygo.CloseEvent) {
 				e.PreventDefault()
 				win.Hide()
@@ -79,7 +117,9 @@ func runApp(cfg AppConfig) {
 	_ = mygo.App.Run()
 }
 
-func (st *appState) setupTray(icon []byte) {
+// setupTray 创建托盘，成功返回 true；失败返回 false，调用方
+// 不得拦截关窗（关窗即退出）。
+func (st *appState) setupTray(icon []byte) bool {
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "打开 " + st.cfg.Name, Click: func(*mygo.MenuItem, *mygo.Window) {
 			st.win.Show()
@@ -98,9 +138,10 @@ func (st *appState) setupTray(icon []byte) {
 		// 托盘不可用（如无 StatusNotifier 的 Linux）降级：
 		// 关窗即退出，不困住用户。
 		st.status.Set("托盘不可用，关窗将退出：" + err.Error())
-		return
+		return false
 	}
 	tray.OnClick(func() { st.win.Show(); st.win.Focus() })
+	return true
 }
 
 func (st *appState) setupWebView(win *mygo.Window) {
@@ -124,10 +165,10 @@ func (st *appState) setupWebView(win *mygo.Window) {
 	st.wv = wv
 	page := wv.Page()
 	registerDownloads(page, func(msg string) { st.status.Set(msg) })
-	// HTTP 代理认证应答 407（Windows 上 IsProxy 恒 false，靠主机名匹配）。
+	// HTTP 代理认证应答 407（Windows 上 IsProxy 恒 false，靠主机+端口匹配）。
 	page.SetAuthHandler(func(req mygo.AuthRequest) mygo.AuthResponse {
 		p := st.cfg.Proxy
-		if p.Type == ProxyHTTP && p.Username != "" && strings.EqualFold(req.Host, strings.TrimSpace(p.Host)) {
+		if proxyAuthMatches(p, req) {
 			return mygo.AuthResponse{Username: p.Username, Password: p.Password}
 		}
 		return mygo.AuthResponse{}
@@ -140,17 +181,14 @@ func (st *appState) setupWebView(win *mygo.Window) {
 		}
 		return nil
 	})
-	// 相机/麦克风只放行起始站点及其子域。
+	// 相机/麦克风只放行起始站点及其子域的 https 来源；
+	// 定位/通知等不自动放行。
 	homeHost := ""
 	if u, err := url.Parse(st.cfg.URL); err == nil {
 		homeHost = u.Hostname()
 	}
 	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
-		u, err := url.Parse(req.Origin)
-		if err != nil {
-			return false
-		}
-		return u.Hostname() == homeHost || strings.HasSuffix(u.Hostname(), "."+homeHost)
+		return permissionAllowed(homeHost, req)
 	})
 	page.OnDidNavigate(func(u string) { st.address.Set(u) })
 	page.OnDidFinishLoad(func() {

@@ -156,8 +156,8 @@ func runBuilder() {
 	appearance := kit.NewAppearance(false, kit.Neutral)
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(kit.WindowOptions(kit.WindowChrome{
-			Title: "PagePack — 网页打包", Width: 720, Height: 860,
-			MinWidth: 560, MinHeight: 640, Appearance: appearance,
+			Title: "PagePack — 网页打包", Width: 960, Height: 760,
+			MinWidth: 560, MinHeight: 560, Appearance: appearance,
 			Content: ui.View(func() { b.view(appearance) }),
 		}))
 		b.win = win
@@ -166,78 +166,111 @@ func runBuilder() {
 	_ = mygo.App.Run()
 }
 
+// field 是填满栏宽的表单字段（标签+控件+说明）。
+func field(label, desc string, control func()) {
+	kit.Field(label, kit.FieldOptions{Description: desc, Style: []s.Attr{s.Grow(1)}}, control)
+}
+
+// column 是两栏布局中的一栏：宽屏并排、窄窗自动换行成单栏。
+func column(content func()) {
+	ui.Column().Style(s.Grow(1), s.Basis(400), s.MinWidth(300), s.Gap(16)).Children(content)
+}
+
 func (b *builderState) view(appearance *kit.Appearance) {
 	kit.KitProvider(appearance, func() {
-		ui.ScrollView().Style(s.Grow(1)).Children(func() {
-			kit.Surface(func() {
+		ui.Column().Style(s.Grow(1)).Children(func() {
+			// 页眉固定。
+			ui.Column().Style(s.Padding(20, 24, 4, 24), s.Gap(4)).Children(func() {
 				ui.Text("PagePack").Style(s.FontSize(22), s.FontWeight(700))
-				ui.Text("把网页打包成独立桌面程序：填好下面信息，点「打包」生成 exe。代理密码会明文写进生成的程序，请勿把带凭据的产物分享给他人。").
+				ui.Text("把网页打包成独立桌面程序：填好信息，点底部「打包」生成 exe。代理密码会明文写进生成的程序，请勿把带凭据的产物分享给他人。").
 					Style(s.FontSize(12))
-				kit.Field("应用名", kit.FieldOptions{}, func() {
-					kit.TextInput(b.name, kit.InputOptions{Placeholder: "Muse"})
-				})
-				kit.Field("起始 URL", kit.FieldOptions{}, func() {
-					kit.TextInput(b.url, kit.InputOptions{Placeholder: "https://muse.ai"})
-				})
-				ui.Row().Style(s.Gap(12)).Children(func() {
-					kit.Field("窗口宽", kit.FieldOptions{}, func() {
-						kit.NumberInput(b.width, kit.NumberOptions{Min: 320, Max: 7680, Step: 10})
-					})
-					kit.Field("窗口高", kit.FieldOptions{}, func() {
-						kit.NumberInput(b.height, kit.NumberOptions{Min: 240, Max: 4320, Step: 10})
-					})
-				})
-				kit.Field("图标（可选，PNG/ICO）", kit.FieldOptions{
-					Description: "用于窗口与托盘图标；exe 文件图标是构建时资源，尾部配置无法替换",
-				}, func() {
-					ui.Row().Style(s.Gap(8)).Children(func() {
-						kit.TextInput(b.iconPath, kit.InputOptions{Placeholder: "不填则用默认图标"})
-						kit.Button("选择…", kit.ButtonOptions{Variant: kit.Secondary}).OnClick(b.pickIcon)
-					})
-				})
-				kit.Field("UserAgent", kit.FieldOptions{
-					Description: "默认标准 Edge UA（嵌入式 UA 可能被站点白屏拦截）",
-				}, func() {
-					kit.TextInput(b.userAgent, kit.InputOptions{})
-				})
-				kit.Field("网络代理", kit.FieldOptions{}, func() {
-					kit.SegmentedControl(b.proxyKind, kit.Choices{Label: "代理类型", Items: []kit.Choice{
-						{Label: "直连"}, {Label: "HTTP"}, {Label: "SOCKS5"},
-					}})
-				})
-				ui.Show(func() bool { return b.proxyKind.Get() != 0 }, func() {
-					ui.Row().Style(s.Gap(12)).Children(func() {
-						kit.Field("代理主机", kit.FieldOptions{}, func() {
-							kit.TextInput(b.proxyHost, kit.InputOptions{Placeholder: "127.0.0.1"})
-						})
-						kit.Field("端口", kit.FieldOptions{}, func() {
-							kit.TextInput(b.proxyPort, kit.InputOptions{Placeholder: "7890"})
+			})
+			// 表单区滚动：两栏卡片，窄窗换行单栏，不截断。
+			ui.ScrollView().Style(s.Grow(1)).Children(func() {
+				ui.Row().Style(s.Wrap(true), s.Gap(16), s.Padding(16, 24)).Children(func() {
+					column(func() {
+						kit.Card("应用信息", kit.CardOptions{}, func() {
+							ui.Column().Style(s.Gap(14)).Children(func() {
+								field("应用名", "", func() {
+									kit.TextInput(b.name, kit.InputOptions{Placeholder: "Muse"})
+								})
+								field("起始 URL", "", func() {
+									kit.TextInput(b.url, kit.InputOptions{Placeholder: "https://muse.ai"})
+								})
+								ui.Row().Style(s.Gap(12)).Children(func() {
+									field("窗口宽", "", func() {
+										kit.NumberInput(b.width, kit.NumberOptions{Min: 320, Max: 7680, Step: 10})
+									})
+									field("窗口高", "", func() {
+										kit.NumberInput(b.height, kit.NumberOptions{Min: 240, Max: 4320, Step: 10})
+									})
+								})
+								field("图标（可选，PNG/ICO）",
+									"用于窗口与托盘图标；exe 文件图标是构建时资源，尾部配置无法替换",
+									func() {
+										ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+											ui.Column().Style(s.Grow(1)).Children(func() {
+												kit.TextInput(b.iconPath, kit.InputOptions{Placeholder: "不填则用默认图标"})
+											})
+											kit.Button("选择…", kit.ButtonOptions{Variant: kit.Secondary}).OnClick(b.pickIcon)
+										})
+									})
+								field("UserAgent",
+									"默认标准 Edge UA（嵌入式 UA 可能被站点白屏拦截）",
+									func() {
+										kit.TextInput(b.userAgent, kit.InputOptions{})
+									})
+							})
 						})
 					})
-					ui.Row().Style(s.Gap(12)).Children(func() {
-						kit.Field("用户名（可选）", kit.FieldOptions{}, func() {
-							kit.TextInput(b.proxyUser, kit.InputOptions{})
+					column(func() {
+						kit.Card("网络代理", kit.CardOptions{}, func() {
+							ui.Column().Style(s.Gap(14)).Children(func() {
+								field("代理类型", "", func() {
+									kit.SegmentedControl(b.proxyKind, kit.Choices{Label: "代理类型", Items: []kit.Choice{
+										{Label: "直连"}, {Label: "HTTP"}, {Label: "SOCKS5"},
+									}})
+								})
+								ui.Show(func() bool { return b.proxyKind.Get() != 0 }, func() {
+									ui.Column().Style(s.Gap(14)).Children(func() {
+										ui.Row().Style(s.Gap(12)).Children(func() {
+											field("代理主机", "", func() {
+												kit.TextInput(b.proxyHost, kit.InputOptions{Placeholder: "127.0.0.1"})
+											})
+											field("端口", "", func() {
+												kit.TextInput(b.proxyPort, kit.InputOptions{Placeholder: "7890"})
+											})
+										})
+										ui.Row().Style(s.Gap(12)).Children(func() {
+											field("用户名（可选）", "", func() {
+												kit.TextInput(b.proxyUser, kit.InputOptions{})
+											})
+											field("密码（可选）", "", func() {
+												kit.PasswordInput(b.proxyPass, kit.PasswordOptions{})
+											})
+										})
+										ui.Show(func() bool { return b.proxyKind.Get() == 2 }, func() {
+											kit.Alert("SOCKS5 认证限制", kit.NoticeOptions{
+												Description: "WebView2/Chromium 不支持 SOCKS5 用户名密码认证；带认证的 SOCKS5 请先经本地工具（如 Clash 本地端口）转发为无认证。HTTP 代理认证可直接填。",
+											})
+										})
+									})
+								})
+							})
 						})
-						kit.Field("密码（可选）", kit.FieldOptions{}, func() {
-							kit.PasswordInput(b.proxyPass, kit.PasswordOptions{})
-						})
-					})
-					ui.Show(func() bool { return b.proxyKind.Get() == 2 }, func() {
-						kit.Alert("SOCKS5 认证限制", kit.NoticeOptions{
-							Description: "WebView2/Chromium 不支持 SOCKS5 用户名密码认证；带认证的 SOCKS5 请先经本地工具（如 Clash 本地端口）转发为无认证。HTTP 代理认证可直接填。",
+						kit.Card("选项", kit.CardOptions{}, func() {
+							ui.Column().Style(s.Gap(12)).Children(func() {
+								kit.Switch(b.showBar, "显示地址栏", kit.CheckOptions{})
+								kit.Switch(b.tray, "托盘图标（关窗最小化到托盘）", kit.CheckOptions{})
+								kit.Switch(b.single, "单实例运行", kit.CheckOptions{})
+							})
 						})
 					})
 				})
-				kit.Switch(b.showBar, "显示地址栏", kit.CheckOptions{})
-				kit.Switch(b.tray, "托盘图标（关窗最小化到托盘）", kit.CheckOptions{})
-				kit.Switch(b.single, "单实例运行", kit.CheckOptions{})
-				kit.Field("输出路径", kit.FieldOptions{}, func() {
-					ui.Row().Style(s.Gap(8)).Children(func() {
-						kit.TextInput(b.outPath, kit.InputOptions{})
-						kit.Button("选择…", kit.ButtonOptions{Variant: kit.Secondary}).OnClick(b.pickOutput)
-					})
-				})
-				kit.Button("打包", kit.ButtonOptions{Variant: kit.Primary, Size: kit.Large}).OnClick(b.pack)
+			})
+			// 底部固定：状态提示 + 输出路径 + 打包按钮，不随滚动消失。
+			kit.Separator()
+			ui.Column().Style(s.Padding(12, 24, 16, 24), s.Gap(10)).Children(func() {
 				ui.Show(func() bool { return b.status.Get() != "" }, func() {
 					title := "打包失败"
 					if b.statusOK.Peek() {
@@ -245,7 +278,14 @@ func (b *builderState) view(appearance *kit.Appearance) {
 					}
 					kit.Alert(title, kit.NoticeOptions{Description: b.status.Peek()})
 				})
-			}, s.Padding(24), s.Gap(14))
+				ui.Row().Style(s.Gap(10), s.Align(s.End)).Children(func() {
+					field("输出路径", "", func() {
+						kit.TextInput(b.outPath, kit.InputOptions{})
+					})
+					kit.Button("选择…", kit.ButtonOptions{Variant: kit.Secondary}).OnClick(b.pickOutput)
+					kit.Button("打包", kit.ButtonOptions{Variant: kit.Primary, Size: kit.Large}).OnClick(b.pack)
+				})
+			})
 		})
 	})
 }
