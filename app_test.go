@@ -73,3 +73,19 @@ func TestShouldHideOnClose(t *testing.T) {
 		t.Fatal("退出时不得拦截关窗")
 	}
 }
+
+func TestPopupSchemeAllowed(t *testing.T) {
+	for _, u := range []string{
+		"https://muse.ai/file", "http://example.com/a.zip",
+		"blob:https://muse.ai/9f2c", "data:text/plain;base64,SGVsbG8=",
+	} {
+		if !popupSchemeAllowed(u) {
+			t.Fatalf("应放行弹窗: %s", u)
+		}
+	}
+	for _, u := range []string{"file:///etc/passwd", "javascript:alert(1)", "://bad"} {
+		if popupSchemeAllowed(u) {
+			t.Fatalf("应拦截弹窗: %s", u)
+		}
+	}
+}

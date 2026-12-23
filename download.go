@@ -21,11 +21,19 @@ func registerDownloads(page *mygo.Page, setStatus func(string)) {
 			return
 		}
 		e.Path = path
-		setStatus("正在下载：" + filepath.Base(path))
+		setStatus("正在下载：" + filepath.Base(path) + "（" + e.URL + "）")
+		// beta.14 的 ControlDownload 提供进度；状态栏显示百分比，
+		// 大文件不再像没反应。
+		mygo.ControlDownload(e).OnProgress(func(received, total int64) {
+			if total > 0 {
+				setStatus("正在下载：" + filepath.Base(path) +
+					"（" + strconv.FormatInt(received*100/total, 10) + "%）")
+			}
+		})
 	})
 	page.OnDownloadDone(func(d *mygo.Download) {
 		if d.Err != nil {
-			setStatus("下载失败：" + d.Err.Error())
+			setStatus("下载失败：" + d.Err.Error() + "（" + d.URL + "）")
 			return
 		}
 		setStatus("下载完成：" + d.Path)

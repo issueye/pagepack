@@ -197,8 +197,9 @@ func (st *appState) setupWebView(win *mygo.Window) {
 		st.setStatus("系统 WebView 不可用（Windows 需 WebView2 Runtime）")
 		return
 	}
+	// 先建 WebView 不加载：下载/认证/弹窗等处理器全部注册完
+	// 再 LoadURL，避免起始页抢跑触发未注册的事件。
 	wv, err := win.NewWebView(mygo.WebViewOptions{
-		URL: st.cfg.URL,
 		Page: mygo.PageOptions{
 			Untrusted:       true,
 			Session:         mygo.NewSession(sessionName(st.cfg)),
@@ -212,33 +213,16 @@ func (st *appState) setupWebView(win *mygo.Window) {
 	}
 	st.wv = wv
 	st.ready.Set(true) // 触发保留模式视图把 WebView 放进内容区
+	// 弹窗是独立 Window，其 Page 不继承主 WebView 的处理器：
+	// 每个新窗口都要注册下载/认证/权限，否则 Untrusted 弹窗页
+	// 的下载会被 mygo 直接取消（打包应用下载失效根因之一）。
+	mygo.App.OnWindowCreated(func(w *mygo.Window) {
+		if w != win {
+			st.setupPageHandlers(w.Page())
+		}
+	})
 	page := wv.Page()
-	registerDownloads(page, func(msg string) { st.setStatus(msg) })
-	// HTTP 代理认证应答 407（Windows 上 IsProxy 恒 false，靠主机+端口匹配）。
-	page.SetAuthHandler(func(req mygo.AuthRequest) mygo.AuthResponse {
-		p := st.cfg.Proxy
-		if proxyAuthMatches(p, req) {
-			return mygo.AuthResponse{Username: p.Username, Password: p.Password}
-		}
-		return mygo.AuthResponse{}
-	})
-	// 弹窗/OAuth 跳转同窗打开，保留会话与代理。
-	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-		if u, err := url.Parse(req.URL); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
-			st.address.Set(req.URL)
-			_ = page.LoadURL(req.URL)
-		}
-		return nil
-	})
-	// 相机/麦克风只放行起始站点及其子域的 https 来源；
-	// 定位/通知等不自动放行。
-	homeHost := ""
-	if u, err := url.Parse(st.cfg.URL); err == nil {
-		homeHost = u.Hostname()
-	}
-	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
-		return permissionAllowed(homeHost, req)
-	})
+	st.setupPageHandlers(page)
 	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		st.setStatus("正在加载 " + e.URL + "｜代理：" + st.cfg.Proxy.summary())
 	})
@@ -253,6 +237,71 @@ func (st *appState) setupWebView(win *mygo.Window) {
 		// 代理失败明示，不静默直连重试。
 		st.setStatus(fmt.Sprintf("加载失败（%d）：%s（代理：%s，不会自动直连）",
 			e.Code, e.Description, st.cfg.Proxy.summary()))
+	})
+	if err := page.LoadURL(st.cfg.URL); err != nil {
+		st.setStatus("加载起始页失败：" + err.Error())
+	}
+}
+
+// popupSchemeAllowed 决定 window.open/target=_blank 是否放行：
+// http/https 正常弹窗，blob/data 是页面生成文件下载的常见方式
+// （如 Muse 下载生成文件），拒绝会让下载点击毫无反应。
+func popupSchemeAllowed(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	switch u.Scheme {
+	case "http", "https", "blob", "data":
+		return true
+	}
+	return false
+}
+
+// setupPageHandlers 给一个页面注册下载/代理认证/权限/弹窗处理。
+// 主 WebView 与每个弹窗窗口都要调用：处理器不跨窗口继承。
+func (st *appState) setupPageHandlers(page *mygo.Page) {
+	registerDownloads(page, func(msg string) { st.setStatus(msg) })
+	// HTTP 代理认证应答 407（Windows 上 IsProxy 恒 false，靠主机+端口匹配）。
+	page.SetAuthHandler(func(req mygo.AuthRequest) mygo.AuthResponse {
+		p := st.cfg.Proxy
+		if proxyAuthMatches(p, req) {
+			return mygo.AuthResponse{Username: p.Username, Password: p.Password}
+		}
+		return mygo.AuthResponse{}
+	})
+	// 弹窗开真实新窗口（同会话同代理）：下载型 _blank 不再把
+	// 主页面导航走，blob/data 下载也不被吞。旧实现同窗 LoadURL
+	// 且只放行 http/https，blob 下载点击无反应、_blank 下载会
+	// 把当前页冲掉。
+	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
+		if !popupSchemeAllowed(req.URL) {
+			st.setStatus("已拦截弹窗：" + req.URL)
+			return nil
+		}
+		w, h := req.Width, req.Height
+		if w <= 0 || h <= 0 {
+			w, h = 1000, 700
+		}
+		return &mygo.WindowOptions{
+			Title:  st.cfg.Name,
+			Width:  w,
+			Height: h,
+			Page: mygo.PageOptions{
+				Untrusted:       true,
+				SwipeNavigation: true,
+				UserAgent:       st.cfg.UserAgent,
+			},
+		}
+	})
+	// 相机/麦克风只放行起始站点及其子域的 https 来源；
+	// 定位/通知等不自动放行。
+	homeHost := ""
+	if u, err := url.Parse(st.cfg.URL); err == nil {
+		homeHost = u.Hostname()
+	}
+	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
+		return permissionAllowed(homeHost, req)
 	})
 }
 
