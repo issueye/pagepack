@@ -13,10 +13,15 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/learningdog1/pagepack/assets"
 )
 
 // builderVersion 是构建器版本（关于页展示）。
 const builderVersion = "0.2.0"
+
+// logoBitmap 是侧栏品牌与关于页的 Logo 位图（PNG 而非 SVG：
+// 避免部分平台 SVG 渲染成黑块；白底圆角在深色模式下也可见）。
+var logoBitmap, _ = ui.DecodeBitmap(assets.Logo128PNG)
 
 // 构建器界面参考 mygoui 的 Kanban Board 屏（Linear 风格）：
 // 左侧边栏导航、顶部栏标题+右侧主按钮、浅灰底+白卡片、
@@ -189,7 +194,8 @@ func runBuilder() {
 			Content: ui.View(func() { b.view(appearance) }),
 		}))
 		b.win = win
-		_ = win.SetIcon(defaultIconPNG())
+		_ = win.SetIcon(assets.Logo256PNG)
+		_ = mygo.App.Dock.SetIcon(assets.LogoPNG)
 	})
 	_ = mygo.App.Run()
 }
@@ -277,8 +283,7 @@ func (b *builderState) view(appearance *kit.Appearance) {
 				MinHeight: 38,
 				Leading: func() {
 					ui.Row().BaseStyle(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(7)).Children(func() {
-						ui.Icon(lucide.Package()).BaseStyle(s.Size(15)).
-							Style(s.TextColor(func() s.Color { return tokens().Foreground })).AccessHidden(true)
+						ui.Image(logoBitmap).BaseStyle(s.Size(20), s.Radius(5)).AccessHidden(true)
 						ui.Text("PagePack").BaseStyle(s.FontSize(13), s.FontWeight(kit.TypeScale.LabelWeight), s.SingleLine(true)).
 							Style(s.TextColor(func() s.Color { return tokens().Foreground }))
 					})
@@ -377,11 +382,11 @@ func (b *builderState) newPage() {
 								})
 							})
 							field("图标（可选，PNG/ICO）",
-								"用于窗口与托盘图标；exe 文件图标是构建时资源，尾部配置无法替换",
+								"用于窗口与托盘图标，不填则用 PagePack Logo；exe 文件图标固定为 PagePack Logo",
 								func() {
 									ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 										ui.Column().Style(s.Grow(1)).Children(func() {
-											kit.TextInput(b.iconPath, kit.InputOptions{Placeholder: "不填则用默认图标"})
+											kit.TextInput(b.iconPath, kit.InputOptions{Placeholder: "不填则用 PagePack Logo"})
 										})
 										kit.Button("选择…", kit.ButtonOptions{Variant: kit.Secondary, Size: kit.Small}).OnClick(b.pickIcon)
 									})
@@ -538,6 +543,7 @@ func (b *builderState) aboutPage() {
 		ui.Column().Style(s.Padding(12), s.Gap(12), s.Width(s.Fill), s.MaxWidth(720)).Children(func() {
 			card("PagePack", "把网页打包成独立桌面程序", func() {
 				ui.Column().Style(s.Gap(8)).Children(func() {
+					ui.Image(logoBitmap).BaseStyle(s.Size(64), s.Radius(14)).AccessHidden(true)
 					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Text("版本").BaseStyle(s.FontSize(12.5)).
 							Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
@@ -552,7 +558,7 @@ func (b *builderState) aboutPage() {
 			card("限制", "", func() {
 				ui.Column().Style(s.Gap(8)).Children(func() {
 					for _, line := range []string{
-						"exe 文件图标是构建时 PE 资源，尾部配置无法替换；配置图标只用于窗口与托盘。",
+						"exe 文件图标固定为 PagePack Logo（构建时 PE 资源）；自定义图标只用于窗口与托盘。",
 						"Chromium/WebView2 不支持 SOCKS5 用户名密码认证；带认证的 SOCKS5 先经本地工具转发为无认证。",
 						"macOS 上 WKWebView 不读代理环境变量，走系统代理。",
 						"生成的程序未签名，Windows SmartScreen / macOS Gatekeeper 首次运行需手动放行。",

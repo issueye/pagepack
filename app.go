@@ -1,12 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"hash/fnv"
-	"image"
-	"image/color"
-	"image/png"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,23 +14,14 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/learningdog1/pagepack/assets"
 )
 
-// defaultIconPNG 生成默认图标（陶土圆角方块），无自定义图标时
-// 用于窗口/托盘。exe 文件图标是构建时资源，尾部配置改不了，
-// 见 README 限制。
-func defaultIconPNG() []byte {
-	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
-	c := color.RGBA{0xc0, 0x56, 0x2f, 0xff}
-	for y := 0; y < 64; y++ {
-		for x := 0; x < 64; x++ {
-			img.Set(x, y, c)
-		}
-	}
-	var buf bytes.Buffer
-	_ = png.Encode(&buf, img)
-	return buf.Bytes()
-}
+// defaultIconPNG 是打包应用未填图标时的默认图标（PagePack
+// 字母 P Logo，白底圆角，深色模式下也可见），用于窗口/托盘。
+// exe 文件图标是构建时 PE 资源（构建器已嵌入 Logo），尾部配置
+// 改不了，见 README 限制。
+func defaultIconPNG() []byte { return assets.Logo256PNG }
 
 func sessionName(cfg AppConfig) string {
 	h := fnv.New32a()
@@ -132,14 +119,17 @@ func runApp(cfg AppConfig) {
 		}))
 		st.win = win
 		icon := cfg.IconPNG
+		trayIcon := cfg.IconPNG
 		if len(icon) == 0 {
 			icon = defaultIconPNG()
+			trayIcon = assets.Logo64PNG
 		}
 		_ = win.SetIcon(icon)
+		_ = mygo.App.Dock.SetIcon(icon)
 		st.setupWebView(win)
 		// 只有托盘创建成功才拦截关窗最小化；托盘失败时关窗即退出，
 		// 否则窗口隐藏后没有入口唤回，只能杀进程。
-		if cfg.Tray && st.setupTray(icon) {
+		if cfg.Tray && st.setupTray(trayIcon) {
 			win.OnClose(func(e *mygo.CloseEvent) {
 				// 退出（托盘「退出」/系统退出）时 Quitting=true，
 				// 绝不能拦截，否则 Quit 被取消、进程退不掉。

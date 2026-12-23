@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" width="96" alt="PagePack Logo"></p>
+
 # PagePack
 
 把网页打包成独立桌面程序的工具。Go + [egoist/mygo](https://github.com/egoist/mygo) +
@@ -53,9 +55,13 @@ pagepack -inspect Muse.exe   # 查看尾部配置
 
 ## 限制
 
-- **exe 文件图标改不了**：它是构建时 PE 资源，尾部配置无法替换。
-  配置图标只用于窗口与托盘图标。要换文件图标需在构建 PagePack
-  本身时嵌入资源（参考 MailPrune 的 genicon syso 流程）。
+- **exe 文件图标是构建时 PE 资源**：构建器已通过 genicon 的
+  .syso 资源嵌入 PagePack 字母 P Logo（`scripts/build.sh` /
+  `build.ps1` 自动生成），打包出的应用文件图标同为该 Logo；
+  尾部配置里的自定义图标只用于窗口与托盘图标，替换不了
+  文件图标。Logo 资产在 `assets/`，由 `tools/genicon` 从单一
+  几何源生成（SVG/PNG 多尺寸/ICO），改设计后重跑
+  `go run ./tools/genicon`。
 - **SOCKS5 认证不支持**：Chromium/WebView2 不支持 SOCKS5
   用户名密码认证；带认证的 SOCKS5 先经本地工具（如 Clash 本地
   端口）转发为无认证。HTTP 代理认证可直接填。
