@@ -225,6 +225,9 @@ func downloadButtonLabel(records []downloadRecord) string {
 // （webview-probe 实测根因），必须注册并给出保存路径。
 // 每条下载都进记录列表并自动弹出浮窗，用户立刻知道下到哪。
 func (st *appState) registerDownloads(page *mygo.Page) {
+	if page == nil {
+		return // 原生内容窗口没有网页，注册会空指针 panic
+	}
 	page.OnWillDownload(func(e *mygo.DownloadEvent) {
 		now := time.Now()
 		id := fmt.Sprintf("%d-%s", now.UnixNano(), sanitizeDownloadName(e.SuggestedName))

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -69,6 +70,36 @@ func (st *appState) setStatus(msg string) {
 	st.logLine(msg)
 }
 
+// appendAppLog 把 panic 与堆栈追加到 pagepack-app.log（不含凭据）。
+func appendAppLog(context string, recovered any) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(exe), "pagepack-app.log"),
+		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "[%s] %s panic: %v\n%s\n",
+		time.Now().Format(time.RFC3339), context, recovered, debug.Stack())
+}
+
+// guard 包住主线程事件处理：panic 时写日志+状态栏明示，不静默退出
+// （同构建器 P7 兜底）。
+func (st *appState) guard(name string, fn func()) func() {
+	return func() {
+		defer func() {
+			if r := recover(); r != nil {
+				appendAppLog(name, r)
+				st.setStatus(fmt.Sprintf("%s出错（已记录到 pagepack-app.log）：%v", name, r))
+			}
+		}()
+		fn()
+	}
+}
+
 // proxyAuthMatches 判断认证请求是否来自配置的 HTTP 代理：
 // 主机与端口都匹配才应答，避免同主机名其它端口的服务骗走凭据。
 func proxyAuthMatches(p ProxyConfig, req mygo.AuthRequest) bool {
@@ -95,12 +126,22 @@ func permissionAllowed(homeHost string, req mygo.PermissionRequest) bool {
 }
 
 func runApp(cfg AppConfig) {
+	defer func() {
+		if r := recover(); r != nil {
+			appendAppLog("打包应用", r)
+			panic(r) // 已留日志，再向上抛，不假装无事
+		}
+	}()
 	// 单实例锁按应用名区分：用应用名+URL 哈希命名，避免不同目录下
 	// 同名的打包应用互相挡住（与会话隔离同一标识）。
 	mygo.App.SetName(sessionName(cfg))
+	records := loadDownloads(downloadsPath())
+	if records == nil {
+		records = []downloadRecord{} // 空列表也要有空状态，不给信号喂 nil
+	}
 	st := &appState{cfg: cfg, ready: ui.NewSignal(false),
 		address:   ui.NewSignal(cfg.URL),
-		downloads: ui.NewSignalFunc(loadDownloads(downloadsPath()), nil),
+		downloads: ui.NewSignalFunc(records, nil),
 		status:    ui.NewSignal("正在加载 " + cfg.URL + "｜代理：" + cfg.Proxy.summary())}
 	if cfg.SingleInstance {
 		// 第二次启动时唤醒已有窗口（可能缩在托盘里）。
@@ -216,7 +257,10 @@ func (st *appState) setupWebView(win *mygo.Window) {
 	// 每个新窗口都要注册下载/认证/权限，否则 Untrusted 弹窗页
 	// 的下载会被 mygo 直接取消（打包应用下载失效根因之一）。
 	mygo.App.OnWindowCreated(func(w *mygo.Window) {
-		if w != win {
+		// 只给弹窗网页注册处理器。下载浮窗是原生内容窗口，
+		// Page() 返回 nil（mygo 文档明示），对它注册下载/认证
+		// 处理器会空指针 panic——点「下载」卡死退出的根因。
+		if isPopupPage(w == win, w.IsFlyout(), w.Page() != nil) {
 			st.setupPageHandlers(w.Page())
 		}
 	})
@@ -257,9 +301,18 @@ func popupSchemeAllowed(raw string) bool {
 	return false
 }
 
+// isPopupPage 判断新窗口是否需要注册页面处理器：只有弹窗网页
+// 需要；主窗口已单独注册，Flyout 等原生内容窗口没有 Page。
+func isPopupPage(isMain, isFlyout, hasPage bool) bool {
+	return !isMain && !isFlyout && hasPage
+}
+
 // setupPageHandlers 给一个页面注册下载/代理认证/权限/弹窗处理。
 // 主 WebView 与每个弹窗窗口都要调用：处理器不跨窗口继承。
 func (st *appState) setupPageHandlers(page *mygo.Page) {
+	if page == nil {
+		return // 原生内容窗口（如下载浮窗）没有网页，不注册
+	}
 	st.registerDownloads(page)
 	// HTTP 代理认证应答 407（Windows 上 IsProxy 恒 false，靠主机+端口匹配）。
 	page.SetAuthHandler(func(req mygo.AuthRequest) mygo.AuthResponse {

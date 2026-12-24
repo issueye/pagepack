@@ -26,11 +26,19 @@ func (st *appState) downloadsButton() {
 		})
 	st.dlAnchor = btn
 	st.dlAnchored = true
-	btn.OnClick(func() { st.toggleDownloads() })
+	btn.OnClick(st.guard("打开下载列表", st.toggleDownloads))
 }
 
-// toggleDownloads 点按钮开/关浮窗。
+// toggleDownloads 点按钮开/关浮窗；异常时重置浮窗句柄，
+// 下次点击可重试，不卡死在坏状态。
 func (st *appState) toggleDownloads() {
+	defer func() {
+		if r := recover(); r != nil {
+			st.dlFlyout = nil
+			appendAppLog("切换下载列表", r)
+			st.setStatus(fmt.Sprintf("打开下载列表出错（已记录到 pagepack-app.log）：%v", r))
+		}
+	}()
 	if st.dlFlyout == nil {
 		st.showDownloads()
 		return
@@ -42,6 +50,13 @@ func (st *appState) toggleDownloads() {
 // 失焦关闭）。用原生 Flyout 窗口而非窗内 Popover：WebView 是
 // 原生子窗口，窗内浮层会被它盖住。下载开始时自动调用。
 func (st *appState) showDownloads() {
+	defer func() {
+		if r := recover(); r != nil {
+			st.dlFlyout = nil
+			appendAppLog("弹出下载列表", r)
+			st.setStatus(fmt.Sprintf("打开下载列表出错（已记录到 pagepack-app.log）：%v", r))
+		}
+	}()
 	if st.win == nil {
 		return
 	}
@@ -95,11 +110,11 @@ func (st *appState) downloadsPanel() {
 					Leading: func() { ui.Icon(lucide.FolderOpen()).BaseStyle(s.Size(13)).AccessHidden(true) },
 					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
 				},
-			}).OnClick(func() { st.openPath(downloadsDir()) })
+			}).OnClick(st.guard("打开下载目录", func() { st.openPath(downloadsDir()) }))
 			kit.Button("清空记录", kit.ButtonOptions{
 				Variant: kit.Ghost, Size: kit.Small,
 				Override: kit.Override{Style: []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)}},
-			}).OnClick(func() { st.clearDownloads() })
+			}).OnClick(st.guard("清空下载记录", st.clearDownloads))
 		})
 		ui.Show(func() bool { return len(st.downloads.Get()) == 0 }, func() {
 			kit.EmptyState("还没有下载记录", kit.NoticeOptions{
@@ -162,14 +177,14 @@ func (st *appState) downloadRow(r downloadRecord) {
 						Leading: func() { ui.Icon(lucide.ExternalLink()).BaseStyle(s.Size(12)).AccessHidden(true) },
 						Style:   []s.Attr{s.MinHeight(24), s.Height(24), s.Radius(999)},
 					},
-				}).OnClick(func() { st.openPath(r.Path) })
+				}).OnClick(st.guard("打开下载文件", func() { st.openPath(r.Path) }))
 				kit.Button("打开所在文件夹", kit.ButtonOptions{
 					Variant: kit.Ghost, Size: kit.Small,
 					Override: kit.Override{
 						Leading: func() { ui.Icon(lucide.FolderOpen()).BaseStyle(s.Size(12)).AccessHidden(true) },
 						Style:   []s.Attr{s.MinHeight(24), s.Height(24), s.Radius(999)},
 					},
-				}).OnClick(func() { st.revealPath(r.Path) })
+				}).OnClick(st.guard("定位下载文件", func() { st.revealPath(r.Path) }))
 			}
 			if r.Status == downloadFailed {
 				kit.Button("清除", kit.ButtonOptions{
@@ -178,7 +193,7 @@ func (st *appState) downloadRow(r downloadRecord) {
 						Leading: func() { ui.Icon(lucide.Trash2()).BaseStyle(s.Size(12)).AccessHidden(true) },
 						Style:   []s.Attr{s.MinHeight(24), s.Height(24), s.Radius(999)},
 					},
-				}).OnClick(func() { st.removeDownload(r.ID) })
+				}).OnClick(st.guard("清除下载记录", func() { st.removeDownload(r.ID) }))
 			}
 		})
 	})
@@ -197,7 +212,7 @@ func statusTone(status downloadStatus) kit.BadgeTone {
 
 // clearDownloads 清空记录（进行中的保留，避免丢掉正在下的）。
 func (st *appState) clearDownloads() {
-	var kept []downloadRecord
+	kept := []downloadRecord{}
 	for _, r := range st.downloads.Peek() {
 		if r.Status == downloadRunning {
 			kept = append(kept, r)
@@ -213,7 +228,7 @@ func (st *appState) clearDownloads() {
 }
 
 func (st *appState) removeDownload(id string) {
-	var kept []downloadRecord
+	kept := []downloadRecord{}
 	for _, r := range st.downloads.Peek() {
 		if r.ID != id {
 			kept = append(kept, r)
@@ -231,6 +246,14 @@ func (st *appState) openPath(path string) {
 		return
 	}
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				appendAppLog("打开路径", r)
+				st.updateUI(func() {
+					st.setStatus(fmt.Sprintf("打开出错（已记录到 pagepack-app.log）：%v", r))
+				})
+			}
+		}()
 		err := mygo.Shell.OpenPath(path)
 		st.updateUI(func() {
 			if err != nil {
@@ -246,6 +269,14 @@ func (st *appState) openPath(path string) {
 // 退而打开所在目录并明示。
 func (st *appState) revealPath(path string) {
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				appendAppLog("定位文件", r)
+				st.updateUI(func() {
+					st.setStatus(fmt.Sprintf("定位出错（已记录到 pagepack-app.log）：%v", r))
+				})
+			}
+		}()
 		if _, err := os.Stat(path); err != nil {
 			dir := filepath.Dir(path)
 			openErr := mygo.Shell.OpenPath(dir)
