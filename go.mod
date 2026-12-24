@@ -6,6 +6,7 @@ require (
 	github.com/Cyenoch/mygoicons v0.5.0
 	github.com/Cyenoch/mygoui v0.6.0
 	github.com/egoist/mygo v1.0.0-beta.14
+	golang.org/x/sys v0.50.0
 )
 
 require (
@@ -16,6 +17,5 @@ require (
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/image v0.48.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )

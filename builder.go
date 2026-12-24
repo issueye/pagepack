@@ -18,7 +18,7 @@ import (
 )
 
 // builderVersion 是构建器版本（关于页展示）。
-const builderVersion = "0.3.0"
+const builderVersion = "0.3.1"
 
 // logoBitmap 是侧栏品牌与关于页的 Logo 位图（PNG 而非 SVG：
 // 避免部分平台 SVG 渲染成黑块；白底圆角在深色模式下也可见）。
@@ -42,6 +42,16 @@ type builderState struct {
 	storedIcon []byte             // 编辑时原配置的图标（未重新选择文件时沿用）
 	libView    *ui.Signal[string] // 应用库视图 grid（启动器网格）/ list
 	trayHandle *mygo.Tray
+	appearance *kit.Appearance
+	// 自检面板状态（见 selfcheck.go）：托盘/单实例真实结果 +
+	// 最近一次采集的逐项清单与复制反馈。
+	trayState   string
+	trayOK      diagState
+	singleState string
+	singleOK    diagState
+	diagItems   *ui.Signal[[]diagItem]
+	diagCopied  *ui.Signal[string]
+	diagInput   diagInput
 
 	// 菜单触发的移除/删除确认（右键/角落菜单没有按钮触发器）。
 	confirmOpen   *ui.Signal[bool]
@@ -91,7 +101,8 @@ func newBuilderState() *builderState {
 		proxyKind: ui.NewSignal(0), proxyHost: ui.NewSignal("127.0.0.1"),
 		proxyPort: ui.NewSignal("7890"), proxyUser: ui.NewSignal(""),
 		proxyPass: ui.NewSignal(""),
-		showBar:   ui.NewSignal(false), tray: ui.NewSignal(true),
+		diagItems: ui.NewSignalFunc([]diagItem{}, nil), diagCopied: ui.NewSignal(""),
+		showBar: ui.NewSignal(false), tray: ui.NewSignal(true),
 		single: ui.NewSignal(true), status: ui.NewSignal(""),
 		statusOK: ui.NewSignal(false),
 	}
@@ -530,9 +541,11 @@ func runBuilder() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return // 已有实例在运行，命令行已转交它
 	}
+	b.singleState, b.singleOK = "已锁定（双击再次启动唤回本窗口）", diagOK
 	mygo.App.WhenReady(func() {
 		// 深浅色跟随系统：初始取系统外观，系统变化时同步。
 		appearance := kit.NewAppearance(mygo.Theme.IsDark(), kit.Neutral)
+		b.appearance = appearance
 		mygo.Theme.OnUpdated(func() {
 			b.updateUI(func() { appearance.Dark.Set(mygo.Theme.IsDark()) })
 		})
@@ -546,7 +559,9 @@ func runBuilder() {
 		_ = mygo.App.Dock.SetIcon(assets.LogoPNG)
 		// 构建器托盘：只有托盘创建成功才拦截关窗最小化；
 		// 托盘失败关窗即退出，不困住窗口（同打包应用经验）。
-		if b.setupBuilderTray() {
+		trayOK := b.setupBuilderTray()
+		b.refreshDiag() // 自检面板首屏数据（托盘状态已定）
+		if trayOK {
 			win.OnClose(func(e *mygo.CloseEvent) {
 				// 退出时 Quitting=true，绝不拦截，否则托盘
 				// 「退出」会被取消、进程退不掉。
@@ -595,9 +610,11 @@ func (b *builderState) setupBuilderTray() bool {
 		Icon: assets.Logo64PNG, ToolTip: "PagePack — 应用库", Menu: menu,
 	})
 	if err != nil {
+		b.trayState, b.trayOK = "创建失败，关窗将退出："+err.Error(), diagWarn
 		b.status.Set("托盘不可用，关窗将退出：" + err.Error())
 		return false
 	}
+	b.trayState, b.trayOK = "创建成功（关窗最小化到托盘）", diagOK
 	b.trayHandle = tray
 	tray.OnClick(func() { b.showWindow("") })
 	return true
@@ -672,6 +689,8 @@ func (b *builderState) pageTitle() string {
 		return "新建打包"
 	case "ops":
 		return "操作记录"
+	case "diag":
+		return "一键自检"
 	case "about":
 		return "关于"
 	default:
@@ -759,6 +778,7 @@ func (b *builderState) view(appearance *kit.Appearance) {
 					sidebar.Item("ops", "操作记录", kit.SidebarItemOptions{Icon: lucide.ScrollText()})
 					ui.Text("工具").BaseStyle(s.FontSize(11), s.FontWeight(kit.TypeScale.LabelWeight), s.Padding(10, 10, 4, 10)).
 						Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
+					sidebar.Item("diag", "一键自检", kit.SidebarItemOptions{Icon: lucide.Stethoscope()})
 					sidebar.Item("about", "关于", kit.SidebarItemOptions{Icon: lucide.Info()})
 				})
 			},
@@ -766,6 +786,7 @@ func (b *builderState) view(appearance *kit.Appearance) {
 				ui.Show(func() bool { return b.nav.Get() == "library" }, func() { b.libraryPage() })
 				ui.Show(func() bool { return b.nav.Get() == "new" }, func() { b.newPage() })
 				ui.Show(func() bool { return b.nav.Get() == "ops" }, func() { b.opsPage() })
+				ui.Show(func() bool { return b.nav.Get() == "diag" }, func() { b.diagPage() })
 				ui.Show(func() bool { return b.nav.Get() == "about" }, func() { b.aboutPage() })
 			},
 			StatusBar: func() {
@@ -1292,6 +1313,13 @@ func (b *builderState) aboutPage() {
 							Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
 						kit.BadgeWith(builderVersion, kit.BadgeOptions{Pill: true})
 					})
+					kit.Button("打开一键自检面板", kit.ButtonOptions{
+						Variant: kit.Secondary, Size: kit.Small,
+						Override: kit.Override{
+							Leading: func() { ui.Icon(lucide.Stethoscope()).BaseStyle(s.Size(13)).AccessHidden(true) },
+							Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
+						},
+					}).OnClick(b.guard("打开自检面板", func() { b.refreshDiag(); b.nav.Set("diag") }))
 					ui.Text("技术栈：Go + egoist/mygo + Cyenoch/mygoui（uiarc 组件）。界面参考 mygoui 的 Kanban Board 屏。").
 						BaseStyle(s.FontSize(12.5))
 					ui.Text("原理：单二进制双模式。无内嵌配置时是构建器；打包 = 复制自身二进制 + 尾部追加配置块，生成的程序读尾部配置以应用模式运行（WebView 打开配置的 URL）。").

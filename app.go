@@ -50,6 +50,20 @@ type appState struct {
 	dlVisible   bool
 	dlBlurHidAt time.Time
 	appearance  *kit.Appearance
+	// 自检面板状态（见 selfcheck.go）：托盘/单实例/WebView
+	// 真实结果 + 独立面板窗口与最近一次采集清单。
+	trayState     string
+	trayOK        diagState
+	singleState   string
+	singleOK      diagState
+	webviewState  string
+	webviewOK     diagState
+	diagWin       *mygo.Window
+	diagVisible   bool
+	diagBlurHidAt time.Time
+	diagItems     *ui.Signal[[]diagItem]
+	diagCopied    *ui.Signal[string]
+	diagInput     diagInput
 }
 
 // logLine 把加载事件追加到 exe 同目录 pagepack-app.log（不含凭据），
@@ -147,7 +161,8 @@ func runApp(cfg AppConfig) {
 	st := &appState{cfg: cfg, disp: newUIDispatcher(), ready: ui.NewSignal(false),
 		address:   ui.NewSignal(cfg.URL),
 		downloads: ui.NewSignalFunc(records, nil),
-		status:    ui.NewSignal("正在加载 " + cfg.URL + "｜代理：" + cfg.Proxy.summary())}
+		diagItems: ui.NewSignalFunc([]diagItem{}, nil), diagCopied: ui.NewSignal(""),
+		status: ui.NewSignal("正在加载 " + cfg.URL + "｜代理：" + cfg.Proxy.summary())}
 	if cfg.SingleInstance {
 		// 第二次启动时唤醒已有窗口（可能缩在托盘里）。
 		mygo.App.OnSecondInstance(func([]string, string) {
@@ -161,6 +176,9 @@ func runApp(cfg AppConfig) {
 		if !mygo.App.RequestSingleInstanceLock() {
 			return // 已有实例在运行，命令行已转交它
 		}
+		st.singleState, st.singleOK = "已锁定（双击再次启动唤回本窗口）", diagOK
+	} else {
+		st.singleState, st.singleOK = "未启用（配置关闭，可多开）", diagUnknown
 	}
 	applyProxyEnv(cfg.Proxy)
 	st.logLine("启动 " + cfg.Name + " " + cfg.URL + " 代理：" + cfg.Proxy.summary())
@@ -197,6 +215,7 @@ func runApp(cfg AppConfig) {
 				}
 				e.PreventDefault()
 				st.hideDownloads() // 主窗缩托盘时面板一并收起
+				st.hideDiag()
 				win.Hide()
 			})
 		}
@@ -228,6 +247,15 @@ func (st *appState) setupTray(icon []byte) bool {
 				}
 			})
 		}},
+		{Label: "一键自检", Click: func(*mygo.MenuItem, *mygo.Window) {
+			st.updateUI(func() {
+				if st.win != nil {
+					st.win.Show()
+					st.win.Focus()
+				}
+				st.showDiag()
+			})
+		}},
 		mygo.Separator(),
 		{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 	})
@@ -235,9 +263,11 @@ func (st *appState) setupTray(icon []byte) bool {
 	if err != nil {
 		// 托盘不可用（如无 StatusNotifier 的 Linux）降级：
 		// 关窗即退出，不困住用户。
+		st.trayState, st.trayOK = "创建失败，关窗将退出："+err.Error(), diagWarn
 		st.setStatus("托盘不可用，关窗将退出：" + err.Error())
 		return false
 	}
+	st.trayState, st.trayOK = "创建成功（关窗最小化到托盘）", diagOK
 	tray.OnClick(func() {
 		st.updateUI(func() {
 			if st.win != nil {
@@ -251,6 +281,7 @@ func (st *appState) setupTray(icon []byte) bool {
 
 func (st *appState) setupWebView(win *mygo.Window) {
 	if !mygo.WebViewAvailable() {
+		st.webviewState, st.webviewOK = "不可用（Windows 需安装 WebView2 Runtime）", diagBad
 		st.setStatus("系统 WebView 不可用（Windows 需 WebView2 Runtime）")
 		return
 	}
@@ -265,9 +296,11 @@ func (st *appState) setupWebView(win *mygo.Window) {
 		},
 	})
 	if err != nil {
+		st.webviewState, st.webviewOK = "创建失败："+err.Error(), diagBad
 		st.setStatus("创建 WebView 失败：" + err.Error())
 		return
 	}
+	st.webviewState, st.webviewOK = "可用（已创建）", diagOK
 	st.wv = wv
 	st.ready.Set(true) // 触发保留模式视图把 WebView 放进内容区
 	// 弹窗是独立 Window，其 Page 不继承主 WebView 的处理器：
@@ -277,7 +310,7 @@ func (st *appState) setupWebView(win *mygo.Window) {
 		// 只给弹窗网页注册处理器。下载面板是原生内容独立窗口，
 		// Page() 返回 nil，对它注册下载/认证处理器会空指针
 		// panic——旧浮层点「下载」卡死退出的根因。
-		if isPopupPage(w == win || w == st.dlWin, w.Page() != nil) {
+		if isPopupPage(w == win || w == st.dlWin || w == st.diagWin, w.Page() != nil) {
 			st.setupPageHandlers(w.Page())
 		}
 	})
@@ -403,6 +436,7 @@ func (st *appState) view(appearance *kit.Appearance) {
 				},
 				Trailing: func() {
 					kit.BadgeWith("代理："+st.cfg.Proxy.summary(), kit.BadgeOptions{Pill: true})
+					st.diagButton()
 					st.downloadsButton()
 					kit.Button("刷新", kit.ButtonOptions{
 						Variant: kit.Secondary, Size: kit.Small,
