@@ -1,11 +1,15 @@
 package main
 
-// 界面语言跟随操作系统：zh* 显示简体中文，en* 显示英文，
-// 其他语言回退英文。OS 语言由 mygo 的 PreferredLanguages 读取
-// （Windows 显示语言 / macOS AppleLanguages / Linux LANGUAGE 与
-// LC_ALL、LC_MESSAGES、LANG），原生控件语言经 SetLanguages 同步。
-// PAGEPACK_LANG 环境变量可覆盖，仅供测试/诊断，界面不提供手动
-// 语言设置。文案表以中文原文为 key（gettext 式 msgid），英文
+// 界面语言两种模式：system 跟随操作系统（zh* 显示简体中文，
+// en* 显示英文，其他语言回退英文），en 固定英文。OS 语言由
+// mygo 的 PreferredLanguages 读取（Windows 显示语言 / macOS
+// AppleLanguages / Linux LANGUAGE 与 LC_ALL、LC_MESSAGES、
+// LANG），原生控件语言经 SetLanguages 同步。优先级：
+// PAGEPACK_LANG 环境覆盖 > 界面里保存的选择（构建器
+// builder-prefs.json / 打包应用 prefs.json）> 打包配置
+// LanguageMode > 跟随系统。选择重启后生效（保留模式视图与
+// 托盘菜单在启动时按语言建好，不假装即时刷新）。文案表以
+// 中文原文为 key（gettext 式 msgid），英文
 // 译文集中在 enText；完整性由 i18n_test.go 守卫（源码里每个
 // tr/trf 字面量都必须有英文译文）。
 
@@ -27,6 +31,27 @@ const (
 	langEN lang = "en"
 )
 
+// 语言模式：只有跟随系统与固定英文两种（不提供强制中文）。
+const (
+	langModeSystem = "system"
+	langModeEN     = "en"
+)
+
+// validLangMode 判断模式值是否合法（"" 在配置里视为 system，
+// 单独由调用方处理，这里只认显式两种）。
+func validLangMode(mode string) bool {
+	return mode == langModeSystem || mode == langModeEN
+}
+
+// normalizeLangMode 把配置里的模式归一："" 与非法值都回退
+// system（非法值在 Validate 处报错，运行时不崩）。
+func normalizeLangMode(mode string) string {
+	if mode == langModeEN {
+		return langModeEN
+	}
+	return langModeSystem
+}
+
 // currentLang 是当前界面语言。默认中文（与历史行为一致），
 // main 启动时 initLang 按系统语言改写；测试在 TestMain 里钉住。
 var currentLang = langZH
@@ -42,12 +67,9 @@ func parseLangTag(tag string) lang {
 	return langEN
 }
 
-// resolveLang 决定界面语言：PAGEPACK_LANG 覆盖优先；否则按 OS
-// 偏好语言顺序取第一个支持的（zh/en），都不支持回退英文。
-func resolveLang(override string, preferred []string) lang {
-	if strings.TrimSpace(override) != "" {
-		return parseLangTag(override)
-	}
+// systemLang 是跟随系统时的语言：按 OS 偏好语言顺序取第一个
+// 支持的（zh/en），都不支持回退英文。
+func systemLang(preferred []string) lang {
 	for _, p := range preferred {
 		t := strings.ToLower(strings.TrimSpace(p))
 		t = strings.ReplaceAll(t, "_", "-")
@@ -61,15 +83,59 @@ func resolveLang(override string, preferred []string) lang {
 	return langEN
 }
 
-// initLang 在 main 最开始调用：读 PAGEPACK_LANG 覆盖与 OS 偏好
-// 语言，定下界面语言，并让 mygo 原生控件跟随同一语言。
-// 覆盖时同步写 MYGO_LOCALE（mygo 的环境覆盖，不落盘保存，
-// 下次启动仍跟随系统），避免原生控件与自绘文案语言不一致。
-func initLang() {
+// resolveLang 决定界面语言：PAGEPACK_LANG 覆盖优先；否则跟随
+// 系统。保留给无模式场景与既有测试。
+func resolveLang(override string, preferred []string) lang {
+	if strings.TrimSpace(override) != "" {
+		return parseLangTag(override)
+	}
+	return systemLang(preferred)
+}
+
+// resolveLangMode 按优先级决定界面语言：环境覆盖 > 保存的
+// 选择（savedFound 为真且合法才算，保存了 system 也要压过
+// 配置的 en）> 打包配置模式（"" 视为 system）> 跟随系统。
+// 非法保存值/配置值跳过、回退下一层，不崩。
+func resolveLangMode(override, saved string, savedFound bool, configMode string, preferred []string) lang {
+	if strings.TrimSpace(override) != "" {
+		return parseLangTag(override)
+	}
+	if savedFound && validLangMode(saved) {
+		if saved == langModeEN {
+			return langEN
+		}
+		return systemLang(preferred)
+	}
+	if configMode == langModeEN {
+		return langEN
+	}
+	return systemLang(preferred)
+}
+
+// langForced 判断最终语言是否被强制（环境覆盖或模式 en），
+// 强制时要同步 MYGO_LOCALE 让原生控件跟随；纯跟随系统时
+// 不写，原生控件自己读系统语言。
+func langForced(override, saved string, savedFound bool, configMode string) bool {
+	if strings.TrimSpace(override) != "" {
+		return true
+	}
+	if savedFound && validLangMode(saved) {
+		return saved == langModeEN
+	}
+	return configMode == langModeEN
+}
+
+// initLangFor 在 main 最开始调用：调用方先判定模式来源
+// （保存的选择与打包配置），这里定下界面语言，并让 mygo
+// 原生控件跟随同一语言。强制语言时同步写 MYGO_LOCALE
+// （mygo 的环境覆盖，不落盘保存），避免原生控件与自绘
+// 文案语言不一致。
+func initLangFor(saved string, savedFound bool, configMode string) {
 	override := os.Getenv("PAGEPACK_LANG")
 	mygo.App.SetLanguages("en", "zh-Hans")
-	currentLang = resolveLang(override, mygo.App.PreferredLanguages())
-	if strings.TrimSpace(override) != "" {
+	preferred := mygo.App.PreferredLanguages()
+	currentLang = resolveLangMode(override, saved, savedFound, configMode, preferred)
+	if langForced(override, saved, savedFound, configMode) {
 		tag := "en"
 		if currentLang == langZH {
 			tag = "zh-Hans"
@@ -98,6 +164,20 @@ func trf(format string, args ...any) string {
 // enText 是英文译文表，key 为中文原文。新增文案必须同时
 // 在这里补英文，否则 i18n 完整性测试失败。
 var enText = map[string]string{
+	// P17 语言环境选择
+	"界面语言":   "Interface language",
+	"跟随系统":   "Follow system",
+	"打包应用语言": "Packed app language",
+	"生成程序的界面语言，用户可在应用内改选，重启后生效":         "Interface language of the generated program; users can change it in the app, effective after restart",
+	"当前选择下次启动生效；PAGEPACK_LANG 环境变量覆盖优先": "Your choice applies on next launch; the PAGEPACK_LANG environment variable takes precedence",
+	"界面语言已保存，重启 PagePack 后生效":           "Language saved; restart PagePack to apply",
+	"界面语言已保存，重启应用后生效":                   "Language saved; restart the app to apply",
+	"保存语言选择失败：%s":                       "Failed to save language choice: %s",
+	"语言偏好文件损坏，已回退为下一优先级：%s":             "Language preferences are corrupt; fell back to the next priority: %s",
+	"语言模式不合法：%q（可选 system/en）":          "Invalid language mode: %q (choose system or en)",
+	"打包应用语言（system/en）":                 "Packed app language (system/en)",
+	"-language 只能是 system 或 en，当前：%s":   "-language must be system or en, got: %s",
+	"选择界面语言，重启后生效":                      "Choose interface language; effective after restart",
 	// P15 多账号标签
 	"多账号标签": "Multi-account tabs",
 	"每个标签一个独立账号，登录态互不影响；关闭标签保留数据": "One account per tab with isolated sign-in; closing a tab keeps its data",

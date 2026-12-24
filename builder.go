@@ -19,7 +19,7 @@ import (
 )
 
 // builderVersion 是构建器版本（关于页展示）。
-const builderVersion = "0.4.0"
+const builderVersion = "0.4.1"
 
 // logoBitmap 是侧栏品牌与关于页的 Logo 位图（PNG 而非 SVG：
 // 避免部分平台 SVG 渲染成黑块；白底圆角在深色模式下也可见）。
@@ -79,6 +79,8 @@ type builderState struct {
 	tray     *ui.Signal[bool]
 	single   *ui.Signal[bool]
 	multi    *ui.Signal[bool]
+	langMode *ui.Signal[string] // 构建器自身界面语言模式 system/en（重启生效）
+	packLang *ui.Signal[string] // 打包表单的打包应用语言模式 system/en
 	status   *ui.Signal[string]
 	statusOK *ui.Signal[bool]
 }
@@ -105,7 +107,9 @@ func newBuilderState() *builderState {
 		proxyPass: ui.NewSignal(""),
 		diagItems: ui.NewSignalFunc([]diagItem{}, nil), diagCopied: ui.NewSignal(""),
 		showBar: ui.NewSignal(false), tray: ui.NewSignal(true),
-		single: ui.NewSignal(true), multi: ui.NewSignal(true), status: ui.NewSignal(""),
+		single: ui.NewSignal(true), multi: ui.NewSignal(true),
+		langMode: ui.NewSignal(builderLangModeOrSystem()),
+		packLang: ui.NewSignal(langModeSystem), status: ui.NewSignal(""),
 		statusOK: ui.NewSignal(false),
 	}
 }
@@ -117,6 +121,7 @@ func (b *builderState) config() (AppConfig, error) {
 		UserAgent:      strings.TrimSpace(b.userAgent.Peek()),
 		ShowAddressBar: b.showBar.Peek(), Tray: b.tray.Peek(),
 		SingleInstance: b.single.Peek(), MultiAccount: b.multi.Peek(),
+		LanguageMode: b.packLang.Peek(),
 	}
 	switch b.proxyKind.Peek() {
 	case 1:
@@ -383,6 +388,7 @@ func (b *builderState) editApp(e appEntry) {
 	b.tray.Set(cfg.Tray)
 	b.single.Set(cfg.SingleInstance)
 	b.multi.Set(cfg.MultiAccount)
+	b.packLang.Set(cfg.languageMode())
 	b.iconPath.Set(e.IconPath)
 	b.storedIcon = cfg.IconPNG
 	b.iconPreview.Set(nil)
@@ -467,6 +473,41 @@ func (b *builderState) setLibView(view string) {
 	if err := saveLibraryView(prefsPath(), view); err != nil {
 		b.fail(tr("保存视图偏好失败：%s"), err.Error())
 	}
+}
+
+// builderLangModeOrSystem 读构建器保存的语言模式，没保存过
+// 或损坏时按跟随系统展示（损坏已在 main 记日志）。
+func builderLangModeOrSystem() string {
+	if mode, found, err := loadBuilderLangMode(prefsPath()); err == nil && found {
+		return mode
+	}
+	return langModeSystem
+}
+
+// setBuilderLangMode 保存构建器界面语言选择。保留模式视图与
+// 托盘菜单在启动时按语言建好，无法可靠即时刷新，统一重启
+// 生效并在状态栏明示，不假装即时。
+func (b *builderState) setBuilderLangMode(mode string) {
+	b.langMode.Set(mode)
+	if err := saveBuilderLangMode(prefsPath(), mode); err != nil {
+		b.fail(tr("保存语言选择失败：%s"), err.Error())
+		return
+	}
+	b.statusOK.Set(true)
+	b.status.Set(tr("界面语言已保存，重启 PagePack 后生效"))
+}
+
+// langModePills 是语言模式胶囊单选（跟随系统 | English），
+// 构建器关于页、打包表单与打包应用内联行共用。
+func langModePills(current func() string, onPick func(string)) {
+	ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
+		pillOption(tr("跟随系统"),
+			func() bool { return current() != langModeEN },
+			func() { onPick(langModeSystem) })
+		pillOption("English",
+			func() bool { return current() == langModeEN },
+			func() { onPick(langModeEN) })
+	})
 }
 
 func (b *builderState) pickIcon() {
@@ -808,6 +849,7 @@ func (b *builderState) view(appearance *kit.Appearance) {
 
 // newPage 是新建打包页：浅灰底 + 白卡片分组，底部状态提示保留。
 func (b *builderState) newPage() {
+	tokens := kit.CurrentTokens()
 	kit.ScrollArea(kit.ScrollAreaOptions{
 		Label: tr("新建打包表单"), FadeEdges: true, FadeColor: s.Palette.Background,
 		Style: []s.Attr{s.Grow(1), s.Width(s.Fill), s.MinHeight(0)},
@@ -909,6 +951,17 @@ func (b *builderState) newPage() {
 							switchRow(b.single, tr("单实例运行"), tr("重复启动唤醒已有窗口"))
 							kit.Separator()
 							switchRow(b.multi, tr("多账号标签"), tr("每个标签一个独立账号，登录态互不影响；关闭标签保留数据"))
+							kit.Separator()
+							ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12), s.Width(s.Fill)).Children(func() {
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									ui.Text(tr("打包应用语言")).BaseStyle(s.FontSize(13), s.FontWeight(kit.TypeScale.LabelWeight)).
+										Style(s.TextColor(func() s.Color { return tokens().Foreground }))
+									ui.Text(tr("生成程序的界面语言，用户可在应用内改选，重启后生效")).BaseStyle(s.FontSize(11.5)).
+										Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
+								})
+								langModePills(func() string { return b.packLang.Get() },
+									func(mode string) { b.packLang.Set(mode) })
+							})
 						})
 					})
 				})
@@ -1332,6 +1385,9 @@ func (b *builderState) aboutPage() {
 					ui.Text(tr("应用库：构建器同时是打包应用的管理平台与总入口。打包成功自动入库（同目录 history.json，旧版打包记录自动迁移），启动器网格点击图标直接启动，管理操作在右键/角落菜单，可切换列表视图、搜索；文件缺失会标红并可重新打包恢复。打包/重打/启动/编辑/移除及失败都记入操作记录（operations.json）。构建器本身有托盘图标，关窗最小化到托盘，单实例双击唤回。")).
 						BaseStyle(s.FontSize(12.5))
 				})
+			})
+			card(tr("界面语言"), tr("当前选择下次启动生效；PAGEPACK_LANG 环境变量覆盖优先"), func() {
+				langModePills(func() string { return b.langMode.Get() }, b.setBuilderLangMode)
 			})
 			card(tr("限制"), "", func() {
 				ui.Column().Style(s.Gap(8)).Children(func() {

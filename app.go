@@ -71,6 +71,10 @@ type appState struct {
 	panel      *ui.Signal[string]
 	deleteID   *ui.Signal[string]
 	rename     *ui.Signal[string]
+	// langMode 是界面语言模式选择（保存值或配置值），
+	// langOpen 控制顶栏下语言内联行展开。
+	langMode *ui.Signal[string]
+	langOpen *ui.Signal[bool]
 	// popupQueue 是等待 OnWindowCreated 的弹窗所属账号 ID 队列：
 	// mygo 同步调用 SetWindowOpenHandler 后立即建窗并触发
 	// OnWindowCreated，handler 里入队、建窗回调里出队，顺序
@@ -219,6 +223,8 @@ func runApp(cfg AppConfig) {
 		activeID:   ui.NewSignal(book.ActiveID),
 		panel:      ui.NewSignal(""), deleteID: ui.NewSignal(""),
 		rename:    ui.NewSignal(""),
+		langMode:  ui.NewSignal(appLangModeOrConfig(cfg)),
+		langOpen:  ui.NewSignal(false),
 		downloads: ui.NewSignalFunc(records, nil),
 		diagItems: ui.NewSignalFunc([]diagItem{}, nil), diagCopied: ui.NewSignal(""),
 		status: ui.NewSignal(trf("正在加载 %s｜代理：%s", startURL, cfg.Proxy.summary()))}
@@ -950,6 +956,54 @@ func (st *appState) tabPanels(tokens func() kit.Tokens) {
 	})
 }
 
+// appLangModeOrConfig 读应用内保存的语言模式，没保存过或
+// 损坏时按打包配置展示（损坏已在 main 记日志）。
+func appLangModeOrConfig(cfg AppConfig) string {
+	if mode, found, err := loadLangModePrefs(appPrefsPath(cfg)); err == nil && found {
+		return mode
+	}
+	return cfg.languageMode()
+}
+
+// setAppLangMode 保存应用内语言选择到 prefs.json。视图与
+// 托盘菜单启动时按语言建好，统一重启生效并明示。
+func (st *appState) setAppLangMode(mode string) {
+	st.langMode.Set(mode)
+	if err := saveLangModePrefs(appPrefsPath(st.cfg), mode); err != nil {
+		st.setStatus(trf("保存语言选择失败：%s", err.Error()))
+		return
+	}
+	st.setStatus(tr("界面语言已保存，重启应用后生效"))
+}
+
+// langButton 是顶栏语言入口（单账号模式同样有）。
+func (st *appState) langButton() {
+	kit.Button("", kit.ButtonOptions{
+		Variant: kit.Ghost, Size: kit.Small,
+		Override: kit.Override{
+			Leading: func() { ui.Icon(lucide.Languages()).BaseStyle(s.Size(14)).AccessHidden(true) },
+			Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Width(30), s.Radius(999)},
+		},
+	}).Label(tr("选择界面语言，重启后生效")).OnClick(st.guard(tr("选择界面语言，重启后生效"), func() {
+		st.langOpen.Set(!st.langOpen.Peek())
+	}))
+}
+
+// langRow 是语言选择内联行：浮层会被 WebView 原生子窗口
+// 盖住，必须内联展开（与账号管理面板同一做法）。
+func (st *appState) langRow(tokens func() kit.Tokens) {
+	ui.Show(func() bool { return st.langOpen.Get() }, func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Width(s.Fill),
+			s.Padding(6, 12, 0, 12)).Children(func() {
+			ui.Text(tr("界面语言")).BaseStyle(s.FontSize(12.5), s.FontWeight(kit.TypeScale.LabelWeight)).
+				Style(s.TextColor(func() s.Color { return tokens().Foreground }))
+			langModePills(func() string { return st.langMode.Get() }, st.setAppLangMode)
+			ui.Text(tr("当前选择下次启动生效；PAGEPACK_LANG 环境变量覆盖优先")).BaseStyle(s.FontSize(11.5)).
+				Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
+		})
+	})
+}
+
 // view 是打包应用界面，沿用构建器的看板风格：浅灰底、白卡片、
 // 细边框、胶囊按钮、克制排版。地址栏关闭时只留极简顶栏；
 // 多账号模式在标题栏下加标签栏。
@@ -1000,6 +1054,7 @@ func (st *appState) view(appearance *kit.Appearance) {
 				},
 				Trailing: func() {
 					kit.BadgeWith(trf("代理：%s", st.cfg.Proxy.summary()), kit.BadgeOptions{Pill: true})
+					st.langButton()
 					st.diagButton()
 					st.downloadsButton()
 					kit.Button(tr("刷新"), kit.ButtonOptions{
@@ -1015,6 +1070,7 @@ func (st *appState) view(appearance *kit.Appearance) {
 					})
 				},
 			})
+			st.langRow(tokens)
 			if st.cfg.MultiAccount {
 				st.tabBar()
 			}

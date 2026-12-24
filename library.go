@@ -469,10 +469,11 @@ func clearOps(path string) error {
 	return err
 }
 
-// --- 构建器偏好（应用库网格/列表视图） ---
+// --- 构建器偏好（应用库视图 + 界面语言模式） ---
 
 type builderPrefs struct {
-	LibraryView string `json:"libraryView"` // grid / list
+	LibraryView  string `json:"libraryView"`            // grid / list
+	LanguageMode string `json:"languageMode,omitempty"` // system / en，空 = 没保存过
 }
 
 func prefsPath() string {
@@ -483,26 +484,73 @@ func prefsPath() string {
 	return filepath.Join(filepath.Dir(exe), "builder-prefs.json")
 }
 
-// loadLibraryView 读应用库视图偏好，默认网格（启动器风格）。
-func loadLibraryView(path string) string {
+// loadBuilderPrefs 读构建器偏好：文件不存在返回空偏好无错误；
+// 损坏返回空偏好 + 错误，调用方决定是否记日志回退。
+func loadBuilderPrefs(path string) (builderPrefs, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "grid"
+		if os.IsNotExist(err) {
+			return builderPrefs{}, nil
+		}
+		return builderPrefs{}, err
 	}
 	var p builderPrefs
-	if json.Unmarshal(data, &p) != nil || p.LibraryView != "list" {
+	if err := json.Unmarshal(data, &p); err != nil {
+		return builderPrefs{}, err
+	}
+	return p, nil
+}
+
+func saveBuilderPrefs(path string, p builderPrefs) error {
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, data)
+}
+
+// loadLibraryView 读应用库视图偏好，默认网格（启动器风格）。
+func loadLibraryView(path string) string {
+	p, err := loadBuilderPrefs(path)
+	if err != nil || p.LibraryView != "list" {
 		return "grid"
 	}
 	return "list"
 }
 
+// saveLibraryView 保存视图偏好，保留已存的语言模式不被覆盖。
 func saveLibraryView(path, view string) error {
 	if view != "list" {
 		view = "grid"
 	}
-	data, err := json.MarshalIndent(builderPrefs{LibraryView: view}, "", "  ")
+	p, _ := loadBuilderPrefs(path)
+	p.LibraryView = view
+	return saveBuilderPrefs(path, p)
+}
+
+// loadBuilderLangMode 读构建器保存的语言模式：没保存过返回
+// found=false；文件损坏或模式非法返回错误，调用方记日志并
+// 回退跟随系统。
+func loadBuilderLangMode(path string) (mode string, found bool, err error) {
+	p, err := loadBuilderPrefs(path)
 	if err != nil {
-		return err
+		return "", false, err
 	}
-	return writeFileAtomic(path, data)
+	if p.LanguageMode == "" {
+		return "", false, nil
+	}
+	if !validLangMode(p.LanguageMode) {
+		return "", false, errInvalidLangMode(p.LanguageMode)
+	}
+	return p.LanguageMode, true, nil
+}
+
+// saveBuilderLangMode 保存构建器语言模式，保留视图偏好。
+func saveBuilderLangMode(path, mode string) error {
+	if !validLangMode(mode) {
+		return errInvalidLangMode(mode)
+	}
+	p, _ := loadBuilderPrefs(path)
+	p.LanguageMode = mode
+	return saveBuilderPrefs(path, p)
 }

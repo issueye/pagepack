@@ -93,8 +93,14 @@ type AppConfig struct {
 	ShowAddressBar bool        `json:"showAddressBar"`
 	Tray           bool        `json:"tray"` // 托盘 + 关窗最小化到托盘
 	SingleInstance bool        `json:"singleInstance"`
-	MultiAccount   bool        `json:"multiAccount"`      // 多账号标签（每标签独立 Session）
-	IconPNG        []byte      `json:"iconPng,omitempty"` // 窗口/托盘图标（PNG）
+	MultiAccount   bool        `json:"multiAccount"`           // 多账号标签（每标签独立 Session）
+	LanguageMode   string      `json:"languageMode,omitempty"` // system 跟随系统 / en 英文，"" 视为 system（旧配置兼容）
+	IconPNG        []byte      `json:"iconPng,omitempty"`      // 窗口/托盘图标（PNG）
+}
+
+// languageMode 是归一后的语言模式（"" 与非法值回退 system）。
+func (c AppConfig) languageMode() string {
+	return normalizeLangMode(c.LanguageMode)
 }
 
 func (c *AppConfig) defaults() {
@@ -129,6 +135,9 @@ func (c AppConfig) Validate() error {
 	}
 	if c.Height < 240 || c.Height > 4320 {
 		return fmt.Errorf(tr("窗口高需在 240-4320，当前 %d"), c.Height)
+	}
+	if c.LanguageMode != "" && !validLangMode(c.LanguageMode) {
+		return fmt.Errorf(tr("语言模式不合法：%q（可选 system/en）"), c.LanguageMode)
 	}
 	return c.Proxy.Validate()
 }
