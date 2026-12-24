@@ -22,7 +22,7 @@ const (
 	downloadFailed  downloadStatus = "failed"
 )
 
-// downloadRecord 是一条下载记录，展示在顶栏「下载」浮窗里，
+// downloadRecord 是一条下载记录，展示在顶栏「下载」面板里，
 // 并持久化到应用数据目录，重启后仍可见历史。
 type downloadRecord struct {
 	ID         string         `json:"id"`
@@ -84,7 +84,7 @@ func (r downloadRecord) percent() int {
 	return p
 }
 
-// statusText 是浮窗里每项的状态文案。
+// statusText 是面板里每项的状态文案。
 func (r downloadRecord) statusText() string {
 	switch r.Status {
 	case downloadRunning:
@@ -254,7 +254,7 @@ func downloadButtonLabel(records []downloadRecord) string {
 // registerDownloads 让 Untrusted 页面也能下载：mygo 对没有
 // OnWillDownload 监听器的 Untrusted 页面会直接取消下载
 // （webview-probe 实测根因），必须注册并给出保存路径。
-// 每条下载都进记录列表并自动弹出浮窗，用户立刻知道下到哪。
+// 每条下载都进记录列表并自动弹出面板，用户立刻知道下到哪。
 func (st *appState) registerDownloads(page *mygo.Page) {
 	if page == nil {
 		return // 原生内容窗口没有网页，注册会空指针 panic
@@ -291,7 +291,7 @@ func (st *appState) registerDownloads(page *mygo.Page) {
 		st.updateUI(func() {
 			st.downloads.Set(addDownload(st.downloads.Peek(), rec))
 			st.persistDownloads()
-			// 下载开始自动弹出浮窗：文件名、保存完整路径、进度一眼可见。
+			// 下载开始自动弹出面板：文件名、保存完整路径、进度一眼可见。
 			st.showDownloads()
 		})
 		st.setStatus("正在下载（" + via + "）：" + filepath.Base(path) + " → " + path)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/Cyenoch/mygoicons/lucide"
 	kit "github.com/Cyenoch/mygoui/uiarc"
@@ -12,9 +13,15 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// 下载面板尺寸（DIP）：锚定主窗右上角、顶栏下方。
+const (
+	downloadsPanelWidth  = 430
+	downloadsPanelHeight = 500
+)
+
 // downloadsButton 是顶栏「下载」胶囊按钮（38px 顶栏内 26px 高，
 // 与刷新按钮一致）；进行中下载时文案带数量/进度。极简顶栏
-// （地址栏关闭）同样显示。点击弹出/收起下载列表浮窗。
+// （地址栏关闭）同样显示。点击弹出/收起下载列表面板。
 func (st *appState) downloadsButton() {
 	btn := kit.Button(func() string { return downloadButtonLabel(st.downloads.Get()) },
 		kit.ButtonOptions{
@@ -24,77 +31,228 @@ func (st *appState) downloadsButton() {
 				Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
 			},
 		})
-	st.dlAnchor = btn
-	st.dlAnchored = true
 	btn.OnClick(st.guard("打开下载列表", st.toggleDownloads))
 }
 
-// toggleDownloads 点按钮开/关浮窗；异常时重置浮窗句柄，
+// toggleDownloads 点按钮开/关下载面板；异常时重置面板句柄，
 // 下次点击可重试，不卡死在坏状态。
 func (st *appState) toggleDownloads() {
 	defer func() {
 		if r := recover(); r != nil {
-			st.dlFlyout = nil
+			st.dlWin = nil
+			st.dlVisible = false
 			appendAppLog("切换下载列表", r)
 			st.setStatus(fmt.Sprintf("打开下载列表出错（已记录到 pagepack-app.log）：%v", r))
 		}
 	}()
-	if st.dlFlyout == nil {
-		st.showDownloads()
+	if st.dlVisible {
+		st.hideDownloads()
 		return
 	}
-	st.dlFlyout.Toggle()
+	// 面板失焦刚被收起时，紧接着的这次点击多半正是造成失焦的
+	// 那一下（点顶栏按钮先让面板失焦）：把它当作「关」，不要
+	// 立刻又弹回来，否则按钮永远关不掉面板。
+	if time.Since(st.dlBlurHidAt) < 350*time.Millisecond {
+		return
+	}
+	st.showDownloads()
 }
 
-// showDownloads 弹出下载列表浮窗（右上角锚定下载按钮，点外部
-// 失焦关闭）。用原生 Flyout 窗口而非窗内 Popover：WebView 是
-// 原生子窗口，窗内浮层会被它盖住。下载开始时自动调用。
+// showDownloads 弹出下载列表面板。面板是独立无边框窗口而非
+// 原生浮层/窗内 Popover：WebView 是原生子窗口会盖住窗内浮层，
+// 原生浮层又是无 Page 的特殊窗口（旧实现点「下载」空指针
+// 崩溃的根因）；独立窗口从源头避开这两类坑（思路借鉴
+// divemakeup 的悬浮岛/覆盖层独立窗口路线）。下载开始时自动调用，
+// 调用方须在主线程（按钮事件或经 dispatcher 投递）。
 func (st *appState) showDownloads() {
 	defer func() {
 		if r := recover(); r != nil {
-			st.dlFlyout = nil
+			st.dlWin = nil
+			st.dlVisible = false
 			appendAppLog("弹出下载列表", r)
 			st.setStatus(fmt.Sprintf("打开下载列表出错（已记录到 pagepack-app.log）：%v", r))
 		}
 	}()
-	if st.win == nil {
+	if st.win == nil || st.appearance == nil {
 		return
 	}
-	if st.dlFlyout == nil {
-		host, err := kit.NewFlyout(kit.FlyoutOptions{
-			Parent: st.win,
-			AnchorFunc: func() mygo.Rectangle {
-				if st.dlAnchored {
-					return kit.FlyoutAnchor(st.dlAnchor)
-				}
-				return mygo.Rectangle{}
-			},
-			Placement:     mygo.PlacementBottomEnd,
-			Gap:           6,
-			Width:         430,
-			Height:        500,
-			Focusable:     true,
-			DismissOnBlur: true,
-			Appearance:    st.appearance,
-			Surface: &kit.FlyoutSurfaceOptions{
-				Title: "下载",
-				Body:  func() { st.downloadsPanel() },
-			},
+	bounds := downloadsPanelBounds(st.win.Bounds(), workAreaFor(st.win.Bounds()))
+	if st.dlWin == nil {
+		pos := &mygo.Point{X: bounds.X, Y: bounds.Y}
+		win := mygo.NewWindow(mygo.WindowOptions{
+			Title:           "下载",
+			Width:           bounds.Width,
+			Height:          bounds.Height,
+			Position:        pos,
+			Parent:          st.win, // 随主窗关闭/隐藏，始终压在主窗上
+			Frameless:       true,
+			Transparent:     true,
+			AlwaysOnTop:     true,
+			SkipTaskbar:     true,
+			DisableResize:   true,
+			DisableMinimize: true,
+			DisableMaximize: true,
+			CornerRadius:    14,
+			Content:         ui.View(func() { st.downloadsWindowView() }),
 		})
-		if err != nil {
-			st.setStatus("打开下载列表失败：" + err.Error())
-			return
-		}
-		st.dlFlyout = host
+		st.dlWin = win
+		// 失焦关闭：点面板外任意处收起。
+		win.OnBlur(func() {
+			st.updateUI(func() {
+				if st.dlVisible {
+					st.dlBlurHidAt = time.Now()
+					st.hideDownloads()
+				}
+			})
+		})
+		// 面板被系统关闭（Alt+F4 等）后清句柄，下次打开重建；
+		// dispatcher 注销防往死窗口投递。
+		win.OnClose(func(e *mygo.CloseEvent) {
+			if e.Quitting {
+				return
+			}
+			st.dlWin = nil
+			st.dlVisible = false
+			st.disp.unregister("downloads")
+		})
+	} else {
+		// 主窗移动/缩放后重新锚定右上角。
+		st.dlWin.SetBounds(bounds)
 	}
-	st.dlFlyout.Show()
+	st.dlVisible = true
+	st.dlWin.Show()
+	st.dlWin.Focus()
 }
 
-// downloadsPanel 是浮窗内容：顶部打开下载目录/清空记录，
-// 下面逐条记录（文件名、状态、保存完整路径、大小、时间）。
+// hideDownloads 收起下载面板（保留窗口，下次打开不重建）。
+func (st *appState) hideDownloads() {
+	if st.dlWin != nil && st.dlVisible {
+		st.dlVisible = false
+		st.dlWin.Hide()
+	}
+}
+
+// downloadsPanelBounds 计算面板位置：主窗右上角内缩 12、顶栏
+// （38）下方 8；超出显示器工作区时夹回工作区内。
+func downloadsPanelBounds(main, work mygo.Rectangle) mygo.Rectangle {
+	r := mygo.Rectangle{
+		X:      main.X + main.Width - downloadsPanelWidth - 12,
+		Y:      main.Y + 46,
+		Width:  downloadsPanelWidth,
+		Height: downloadsPanelHeight,
+	}
+	if work.Width <= 0 || work.Height <= 0 {
+		return r
+	}
+	r.X = clampInt(r.X, work.X+8, work.X+work.Width-r.Width-8)
+	r.Y = clampInt(r.Y, work.Y+8, work.Y+work.Height-r.Height-8)
+	return r
+}
+
+func clampInt(v, lo, hi int) int {
+	if hi < lo {
+		return lo
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// workAreaFor 返回包含主窗中心点的显示器工作区；找不到返回
+// 零值（不夹取）。
+func workAreaFor(main mygo.Rectangle) mygo.Rectangle {
+	cx, cy := main.X+main.Width/2, main.Y+main.Height/2
+	for _, d := range mygo.Screen.Displays() {
+		wa := d.WorkArea
+		if cx >= wa.X && cx < wa.X+wa.Width && cy >= wa.Y && cy < wa.Y+wa.Height {
+			return wa
+		}
+	}
+	return mygo.Rectangle{}
+}
+
+// clearTransparentRoot 清掉透明窗口的主题底色：浅/深主题
+// Background 与根元素都设为透明，否则默认不透明主题底会
+// 盖住桌面、圆角外露出一块方底（思路借鉴 divemakeup 的
+// applyTransparentRoot，Apache-2.0；此处为本项目实现）。
+func clearTransparentRoot(ctx *ui.Context) {
+	if ctx == nil {
+		return
+	}
+	light := *ui.LightTheme()
+	dark := *ui.DarkTheme()
+	light.Background = s.Transparent
+	dark.Background = s.Transparent
+	ctx.SetThemes(&light, &dark)
+	ctx.Root().Style(s.Background(s.Transparent))
+}
+
+// transparentKitTheme 是面板用的 mygoui 主题：调色板不变，
+// 只把 Background 清透明，配合 clearTransparentRoot 让
+// 圆角卡片外真正透出桌面。不能用 kit.KitProvider：它会
+// 把根元素刷成不透明 Palette.Background 并在深浅切换时
+// 重置窗口主题，盖掉清底。
+func transparentKitTheme(dark bool) *ui.Theme {
+	theme := kit.Palette(dark, kit.Neutral).Theme()
+	theme.Background = s.Transparent
+	return theme
+}
+
+// downloadsWindowView 是下载面板独立窗口的视图：透明根 +
+// 圆角白卡片（深色为深卡片），深浅跟随系统 appearance。
+func (st *appState) downloadsWindowView() {
+	// 注册面板窗口 Context：下载进度等跨线程更新经 dispatcher
+	// 投递到 "app" 主窗信号，面板与主窗共用同一信号源。
+	st.disp.registerContext("downloads", ui.Current())
+	clearTransparentRoot(ui.Current())
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill),
+		s.Background(s.Transparent), s.Padding(6)).Children(func() {
+		ui.Show(st.appearance.Dark, func() {
+			kit.ThemeScope(transparentKitTheme(true), func() { st.downloadsCard() })
+		}, func() {
+			kit.ThemeScope(transparentKitTheme(false), func() { st.downloadsCard() })
+		})
+	})
+}
+
+// downloadsCard 是面板卡片本体：标题行 + 操作行 + 可滚动列表。
+func (st *appState) downloadsCard() {
+	tokens := kit.CurrentTokens()
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0),
+		s.Padding(12), s.Gap(10), s.Radius(14), s.BorderWidth(1),
+		s.Dynamic(func() s.Attr {
+			t := tokens()
+			return s.Of(s.Background(t.Surface), s.BorderColor(t.Border))
+		})).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Width(s.Fill)).Children(func() {
+			ui.Icon(lucide.Download()).BaseStyle(s.Size(15)).
+				Style(s.TextColor(func() s.Color { return tokens().Foreground })).AccessHidden(true)
+			ui.Text("下载").BaseStyle(s.FontSize(13.5),
+				s.FontWeight(kit.TypeScale.HeadingWeight), s.SingleLine(true)).
+				Style(s.TextColor(func() s.Color { return tokens().Foreground }))
+			ui.Spacer()
+			kit.Button("", kit.ButtonOptions{
+				Variant: kit.Ghost, Size: kit.Small,
+				Override: kit.Override{
+					Leading: func() { ui.Icon(lucide.X()).BaseStyle(s.Size(14)).AccessHidden(true) },
+					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Width(26), s.Radius(999)},
+				},
+			}).OnClick(st.guard("关闭下载列表", st.hideDownloads))
+		})
+		st.downloadsPanel()
+	})
+}
+
+// downloadsPanel 是面板内容：顶部打开下载目录/清空记录，
+// 下面可滚动逐条记录（文件名、状态、保存完整路径、大小、时间）。
 func (st *appState) downloadsPanel() {
 	tokens := kit.CurrentTokens()
-	ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(10)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1),
+		s.MinWidth(0), s.MinHeight(0), s.Gap(10)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Width(s.Fill)).Children(func() {
 			ui.Text(func() string {
 				if n := activeDownloads(st.downloads.Get()); n > 0 {
@@ -116,13 +274,21 @@ func (st *appState) downloadsPanel() {
 				Override: kit.Override{Style: []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)}},
 			}).OnClick(st.guard("清空下载记录", st.clearDownloads))
 		})
-		ui.Show(func() bool { return len(st.downloads.Get()) == 0 }, func() {
-			kit.EmptyState("还没有下载记录", kit.NoticeOptions{
-				Description: "在页面里下载文件后，文件名、进度和保存路径会显示在这里。",
+		kit.ScrollArea(kit.ScrollAreaOptions{
+			Label: "下载记录", FadeEdges: true,
+			FadeColorFunc: func() s.Color { return tokens().Surface },
+			Style:         []s.Attr{s.Grow(1), s.Width(s.Fill), s.MinHeight(0)},
+		}, func() {
+			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(8)).Children(func() {
+				ui.Show(func() bool { return len(st.downloads.Get()) == 0 }, func() {
+					kit.EmptyState("还没有下载记录", kit.NoticeOptions{
+						Description: "在页面里下载文件后，文件名、进度和保存路径会显示在这里。",
+					})
+				})
+				ui.For(st.downloads, func(r downloadRecord) string { return r.ID },
+					func(r downloadRecord) { st.downloadRow(r) })
 			})
 		})
-		ui.For(st.downloads, func(r downloadRecord) string { return r.ID },
-			func(r downloadRecord) { st.downloadRow(r) })
 	})
 }
 

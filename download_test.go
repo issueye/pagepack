@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -123,5 +125,41 @@ func TestDownloadViaProxy(t *testing.T) {
 	}
 	if downloadFailure(nil, http, "https://example.com/a.zip") != nil {
 		t.Fatal("无错误应返回 nil")
+	}
+}
+
+func TestDownloadsPanelBounds(t *testing.T) {
+	work := mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1040}
+	// 主窗右上角锚定：右内缩 12、顶栏下方 46。
+	got := downloadsPanelBounds(mygo.Rectangle{X: 100, Y: 50, Width: 1200, Height: 800}, work)
+	want := mygo.Rectangle{X: 100 + 1200 - downloadsPanelWidth - 12, Y: 96,
+		Width: downloadsPanelWidth, Height: downloadsPanelHeight}
+	if got != want {
+		t.Fatalf("锚定位置 = %+v, want %+v", got, want)
+	}
+	// 主窗贴右下角：面板夹回工作区内不溢出。
+	got = downloadsPanelBounds(mygo.Rectangle{X: 1500, Y: 700, Width: 420, Height: 340}, work)
+	if got.X+got.Width > work.Width-8 || got.Y+got.Height > work.Height-8 {
+		t.Fatalf("面板溢出工作区: %+v", got)
+	}
+	// 无工作区信息：不夹取。
+	got = downloadsPanelBounds(mygo.Rectangle{X: 0, Y: 0, Width: 800, Height: 600}, mygo.Rectangle{})
+	if got.X != 800-downloadsPanelWidth-12 || got.Y != 46 {
+		t.Fatalf("无工作区不应夹取: %+v", got)
+	}
+}
+
+func TestTransparentKitTheme(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		theme := transparentKitTheme(dark)
+		if theme.Background != s.Transparent {
+			t.Fatalf("dark=%v 主题 Background 应透明", dark)
+		}
+		if theme.Dark != dark {
+			t.Fatalf("dark=%v 主题 Dark 标记丢失", dark)
+		}
+		if !theme.Surface.IsSet() || theme.Surface == s.Transparent {
+			t.Fatalf("dark=%v 卡片 Surface 应保留不透明", dark)
+		}
 	}
 }

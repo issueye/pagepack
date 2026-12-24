@@ -41,13 +41,15 @@ type appState struct {
 	ready   *ui.Signal[bool]
 	address *ui.Signal[string]
 	status  *ui.Signal[string]
-	// downloads 是下载记录（最新在前），顶栏按钮与浮窗共用；
-	// dlFlyout 懒创建，dlAnchor 是顶栏下载按钮（浮窗锚点）。
-	downloads  *ui.Signal[[]downloadRecord]
-	dlFlyout   *kit.FlyoutHost
-	dlAnchor   ui.Element
-	dlAnchored bool
-	appearance *kit.Appearance
+	// downloads 是下载记录（最新在前），顶栏按钮与下载面板共用；
+	// dlWin 是下载面板独立窗口（懒创建，见 downloads_panel.go），
+	// dlVisible/dlBlurHidAt 只在主线程读写（按钮/失焦/下载回调
+	// 都经 dispatcher 或主线程事件到达）。
+	downloads   *ui.Signal[[]downloadRecord]
+	dlWin       *mygo.Window
+	dlVisible   bool
+	dlBlurHidAt time.Time
+	appearance  *kit.Appearance
 }
 
 // logLine 把加载事件追加到 exe 同目录 pagepack-app.log（不含凭据），
@@ -194,6 +196,7 @@ func runApp(cfg AppConfig) {
 					return
 				}
 				e.PreventDefault()
+				st.hideDownloads() // 主窗缩托盘时面板一并收起
 				win.Hide()
 			})
 		}
@@ -271,10 +274,10 @@ func (st *appState) setupWebView(win *mygo.Window) {
 	// 每个新窗口都要注册下载/认证/权限，否则 Untrusted 弹窗页
 	// 的下载会被 mygo 直接取消（打包应用下载失效根因之一）。
 	mygo.App.OnWindowCreated(func(w *mygo.Window) {
-		// 只给弹窗网页注册处理器。下载浮窗是原生内容窗口，
-		// Page() 返回 nil（mygo 文档明示），对它注册下载/认证
-		// 处理器会空指针 panic——点「下载」卡死退出的根因。
-		if isPopupPage(w == win, w.IsFlyout(), w.Page() != nil) {
+		// 只给弹窗网页注册处理器。下载面板是原生内容独立窗口，
+		// Page() 返回 nil，对它注册下载/认证处理器会空指针
+		// panic——旧浮层点「下载」卡死退出的根因。
+		if isPopupPage(w == win || w == st.dlWin, w.Page() != nil) {
 			st.setupPageHandlers(w.Page())
 		}
 	})
@@ -318,16 +321,16 @@ func popupSchemeAllowed(raw string) bool {
 }
 
 // isPopupPage 判断新窗口是否需要注册页面处理器：只有弹窗网页
-// 需要；主窗口已单独注册，Flyout 等原生内容窗口没有 Page。
-func isPopupPage(isMain, isFlyout, hasPage bool) bool {
-	return !isMain && !isFlyout && hasPage
+// 需要；主窗口已单独注册，下载面板等原生内容窗口没有 Page。
+func isPopupPage(isOwn, hasPage bool) bool {
+	return !isOwn && hasPage
 }
 
 // setupPageHandlers 给一个页面注册下载/代理认证/权限/弹窗处理。
 // 主 WebView 与每个弹窗窗口都要调用：处理器不跨窗口继承。
 func (st *appState) setupPageHandlers(page *mygo.Page) {
 	if page == nil {
-		return // 原生内容窗口（如下载浮窗）没有网页，不注册
+		return // 原生内容窗口（如下载面板）没有网页，不注册
 	}
 	st.registerDownloads(page)
 	// HTTP 代理认证应答 407（Windows 上 IsProxy 恒 false，靠主机+端口匹配）。

@@ -90,19 +90,16 @@ func TestPopupSchemeAllowed(t *testing.T) {
 	}
 }
 
-func TestIsPopupPageSkipsFlyoutAndNativeWindows(t *testing.T) {
-	// 下载浮窗：原生内容窗口、Page() 为 nil，绝不能注册页面处理器
-	// （空指针 panic 是点「下载」卡死退出的根因）。
-	if isPopupPage(false, true, false) {
-		t.Fatal("Flyout 不应注册页面处理器")
-	}
-	if isPopupPage(false, false, false) {
+func TestIsPopupPageSkipsNativeWindows(t *testing.T) {
+	// 下载面板：原生内容独立窗口、Page() 为 nil，绝不能注册
+	// 页面处理器（空指针 panic 是旧浮层点「下载」卡死的根因）。
+	if isPopupPage(false, false) {
 		t.Fatal("无 Page 的原生窗口不应注册页面处理器")
 	}
-	if isPopupPage(true, false, true) {
-		t.Fatal("主窗口已单独注册，不应重复")
+	if isPopupPage(true, true) {
+		t.Fatal("主窗口/下载面板不应重复注册")
 	}
-	if !isPopupPage(false, false, true) {
+	if !isPopupPage(false, true) {
 		t.Fatal("弹窗网页应注册页面处理器")
 	}
 }
