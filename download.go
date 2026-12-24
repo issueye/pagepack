@@ -30,7 +30,8 @@ type downloadRecord struct {
 	URL        string         `json:"url,omitempty"`
 	Path       string         `json:"path,omitempty"` // 保存完整路径
 	Status     downloadStatus `json:"status"`
-	Via        string         `json:"via,omitempty"` // 经代理 HTTP host:port / 直连 / 本地生成
+	Via        string         `json:"via,omitempty"`     // 经代理 HTTP host:port / 直连 / 本地生成
+	Account    string         `json:"account,omitempty"` // 所属账号名（多账号模式；旧记录为空）
 	Received   int64          `json:"received,omitempty"`
 	Total      int64          `json:"total,omitempty"`
 	Size       int64          `json:"size,omitempty"`
@@ -255,7 +256,19 @@ func downloadButtonLabel(records []downloadRecord) string {
 // OnWillDownload 监听器的 Untrusted 页面会直接取消下载
 // （webview-probe 实测根因），必须注册并给出保存路径。
 // 每条下载都进记录列表并自动弹出面板，用户立刻知道下到哪。
-func (st *appState) registerDownloads(page *mygo.Page) {
+// downloadAccountName 是下载记录的账号标：多账号模式取所属
+// 账号当前名（改名后新下载用新名），单账号模式为空保持旧显示。
+func (st *appState) downloadAccountName(tab *accountTab) string {
+	if !st.cfg.MultiAccount || tab == nil {
+		return ""
+	}
+	if acc := st.book.accountByID(tab.id); acc != nil {
+		return acc.Name
+	}
+	return ""
+}
+
+func (st *appState) registerDownloads(page *mygo.Page, tab *accountTab) {
 	if page == nil {
 		return // 原生内容窗口没有网页，注册会空指针 panic
 	}
@@ -272,7 +285,8 @@ func (st *appState) registerDownloads(page *mygo.Page) {
 			e.PreventDefault() // 同步决定，必须在回调里完成
 			rec := downloadRecord{
 				ID: id, Name: sanitizeDownloadName(e.SuggestedName), URL: e.URL,
-				Status: downloadFailed, Via: via, Err: "无法确定保存路径：" + err.Error(),
+				Status: downloadFailed, Via: via, Account: st.downloadAccountName(tab),
+				Err:       "无法确定保存路径：" + err.Error(),
 				StartedAt: now, FinishedAt: now,
 			}
 			st.updateUI(func() {
@@ -286,7 +300,8 @@ func (st *appState) registerDownloads(page *mygo.Page) {
 		e.Path = path // 同步赋值，信号更新经 dispatcher
 		rec := downloadRecord{
 			ID: id, Name: filepath.Base(path), URL: e.URL, Path: path,
-			Status: downloadRunning, Via: via, StartedAt: now,
+			Status: downloadRunning, Via: via, Account: st.downloadAccountName(tab),
+			StartedAt: now,
 		}
 		st.updateUI(func() {
 			st.downloads.Set(addDownload(st.downloads.Peek(), rec))

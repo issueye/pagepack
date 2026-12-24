@@ -12,7 +12,7 @@ import (
 func TestTailConfigRoundTrip(t *testing.T) {
 	cfg := AppConfig{Name: "Muse", URL: "muse.ai", Width: 1180, Height: 800,
 		Proxy: ProxyConfig{Type: ProxyHTTP, Host: "127.0.0.1", Port: 7897},
-		Tray:  true, SingleInstance: true, IconPNG: []byte{1, 2, 3}}
+		Tray:  true, SingleInstance: true, MultiAccount: true, IconPNG: []byte{1, 2, 3}}
 	packed, err := appendConfig([]byte("FAKE-BINARY"), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +26,7 @@ func TestTailConfigRoundTrip(t *testing.T) {
 		t.Fatalf("readTailConfig: %v %v", got, err)
 	}
 	if got.Name != "Muse" || got.URL != "https://muse.ai" ||
-		got.Proxy.Port != 7897 || got.UserAgent != edgeUA || len(got.IconPNG) != 3 {
+		got.Proxy.Port != 7897 || got.UserAgent != edgeUA || len(got.IconPNG) != 3 || !got.MultiAccount {
 		t.Fatalf("round trip mismatch: %+v", got)
 	}
 	// 重新打包先剥离旧配置，不叠加。

@@ -18,7 +18,7 @@ import (
 )
 
 // builderVersion 是构建器版本（关于页展示）。
-const builderVersion = "0.3.1"
+const builderVersion = "0.4.0"
 
 // logoBitmap 是侧栏品牌与关于页的 Logo 位图（PNG 而非 SVG：
 // 避免部分平台 SVG 渲染成黑块；白底圆角在深色模式下也可见）。
@@ -77,6 +77,7 @@ type builderState struct {
 	showBar  *ui.Signal[bool]
 	tray     *ui.Signal[bool]
 	single   *ui.Signal[bool]
+	multi    *ui.Signal[bool]
 	status   *ui.Signal[string]
 	statusOK *ui.Signal[bool]
 }
@@ -103,7 +104,7 @@ func newBuilderState() *builderState {
 		proxyPass: ui.NewSignal(""),
 		diagItems: ui.NewSignalFunc([]diagItem{}, nil), diagCopied: ui.NewSignal(""),
 		showBar: ui.NewSignal(false), tray: ui.NewSignal(true),
-		single: ui.NewSignal(true), status: ui.NewSignal(""),
+		single: ui.NewSignal(true), multi: ui.NewSignal(true), status: ui.NewSignal(""),
 		statusOK: ui.NewSignal(false),
 	}
 }
@@ -114,7 +115,7 @@ func (b *builderState) config() (AppConfig, error) {
 		Width: int(b.width.Peek()), Height: int(b.height.Peek()),
 		UserAgent:      strings.TrimSpace(b.userAgent.Peek()),
 		ShowAddressBar: b.showBar.Peek(), Tray: b.tray.Peek(),
-		SingleInstance: b.single.Peek(),
+		SingleInstance: b.single.Peek(), MultiAccount: b.multi.Peek(),
 	}
 	switch b.proxyKind.Peek() {
 	case 1:
@@ -380,6 +381,7 @@ func (b *builderState) editApp(e appEntry) {
 	b.showBar.Set(cfg.ShowAddressBar)
 	b.tray.Set(cfg.Tray)
 	b.single.Set(cfg.SingleInstance)
+	b.multi.Set(cfg.MultiAccount)
 	b.iconPath.Set(e.IconPath)
 	b.storedIcon = cfg.IconPNG
 	b.iconPreview.Set(nil)
@@ -904,6 +906,8 @@ func (b *builderState) newPage() {
 							switchRow(b.tray, "托盘图标", "关窗最小化到托盘")
 							kit.Separator()
 							switchRow(b.single, "单实例运行", "重复启动唤醒已有窗口")
+							kit.Separator()
+							switchRow(b.multi, tr("多账号标签"), tr("每个标签一个独立账号，登录态互不影响；关闭标签保留数据"))
 						})
 					})
 				})

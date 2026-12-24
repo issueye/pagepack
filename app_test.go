@@ -106,6 +106,6 @@ func TestIsPopupPageSkipsNativeWindows(t *testing.T) {
 
 func TestNilPageHandlersDoNotPanic(t *testing.T) {
 	st := &appState{}
-	st.setupPageHandlers(nil) // 不应 panic
-	st.registerDownloads(nil) // 不应 panic
+	st.setupPageHandlers(nil, nil) // 不应 panic
+	st.registerDownloads(nil, nil) // 不应 panic
 }

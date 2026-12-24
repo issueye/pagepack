@@ -93,6 +93,7 @@ type AppConfig struct {
 	ShowAddressBar bool        `json:"showAddressBar"`
 	Tray           bool        `json:"tray"` // 托盘 + 关窗最小化到托盘
 	SingleInstance bool        `json:"singleInstance"`
+	MultiAccount   bool        `json:"multiAccount"`      // 多账号标签（每标签独立 Session）
 	IconPNG        []byte      `json:"iconPng,omitempty"` // 窗口/托盘图标（PNG）
 }
 

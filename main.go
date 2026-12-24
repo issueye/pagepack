@@ -7,6 +7,7 @@ import (
 )
 
 func main() {
+	initLang() // 界面语言跟随系统（PAGEPACK_LANG 可覆盖）
 	// 隐藏 CLI：自动化打包与自检（构建器 UI 是主入口）。
 	pack := flag.Bool("pack", false, "CLI 打包模式")
 	inspect := flag.String("inspect", "", "读取并打印指定文件的尾部配置")
@@ -23,6 +24,7 @@ func main() {
 	showBar := flag.Bool("address-bar", false, "显示地址栏")
 	tray := flag.Bool("tray", true, "托盘+关窗最小化")
 	single := flag.Bool("single", true, "单实例")
+	multi := flag.Bool("multi-account", true, tr("多账号标签"))
 	base := flag.String("base", "", "打包底座二进制（默认自身）")
 	flag.Parse()
 
@@ -36,9 +38,9 @@ func main() {
 			fmt.Println("无尾部配置（构建器模式）")
 			return
 		}
-		fmt.Printf("name=%s url=%s size=%dx%d proxy=%s addressBar=%v tray=%v single=%v icon=%dB\n",
+		fmt.Printf("name=%s url=%s size=%dx%d proxy=%s addressBar=%v tray=%v single=%v multiAccount=%v icon=%dB\n",
 			cfg.Name, cfg.URL, cfg.Width, cfg.Height, cfg.Proxy.summary(),
-			cfg.ShowAddressBar, cfg.Tray, cfg.SingleInstance, len(cfg.IconPNG))
+			cfg.ShowAddressBar, cfg.Tray, cfg.SingleInstance, cfg.MultiAccount, len(cfg.IconPNG))
 		return
 	}
 	if *pack {
@@ -47,7 +49,7 @@ func main() {
 			os.Exit(2)
 		}
 		cfg := AppConfig{Name: *name, URL: *urlFlag, Width: *width, Height: *height,
-			ShowAddressBar: *showBar, Tray: *tray, SingleInstance: *single,
+			ShowAddressBar: *showBar, Tray: *tray, SingleInstance: *single, MultiAccount: *multi,
 			Proxy: ProxyConfig{Type: ProxyType(*proxyType), Host: *proxyHost,
 				Port: *proxyPort, Username: *proxyUser, Password: *proxyPass}}
 		var size int64
