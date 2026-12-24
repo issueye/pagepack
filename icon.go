@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -34,25 +35,25 @@ type loadedIcon struct {
 func loadIconFile(path string) (loadedIcon, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return loadedIcon{}, fmt.Errorf("读取图标失败：%w", err)
+		return loadedIcon{}, fmt.Errorf(tr("读取图标失败：%w"), err)
 	}
 	if !info.Mode().IsRegular() {
-		return loadedIcon{}, fmt.Errorf("图标路径不是文件：%s", path)
+		return loadedIcon{}, fmt.Errorf(tr("图标路径不是文件：%s"), path)
 	}
 	if info.Size() > maxIconFileBytes {
-		return loadedIcon{}, fmt.Errorf("图标文件过大（%d 字节，上限 4 MiB）", info.Size())
+		return loadedIcon{}, fmt.Errorf(tr("图标文件过大（%d 字节，上限 4 MiB）"), info.Size())
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return loadedIcon{}, fmt.Errorf("读取图标失败：%w", err)
+		return loadedIcon{}, fmt.Errorf(tr("读取图标失败：%w"), err)
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxIconFileBytes+1))
 	if err != nil {
-		return loadedIcon{}, fmt.Errorf("读取图标失败：%w", err)
+		return loadedIcon{}, fmt.Errorf(tr("读取图标失败：%w"), err)
 	}
 	if len(data) > maxIconFileBytes {
-		return loadedIcon{}, fmt.Errorf("图标文件过大（上限 4 MiB）")
+		return loadedIcon{}, errors.New(tr("图标文件过大（上限 4 MiB）"))
 	}
 	return loadIconBytes(data)
 }
@@ -70,12 +71,12 @@ func loadIconBytes(data []byte) (loadedIcon, error) {
 	if max(w, h) > maxStoredIcon {
 		stored, err = encodeScaledPNG(img, maxStoredIcon)
 		if err != nil {
-			return loadedIcon{}, fmt.Errorf("缩放图标失败：%w", err)
+			return loadedIcon{}, fmt.Errorf(tr("缩放图标失败：%w"), err)
 		}
 	}
 	thumb, err := encodeScaledPNG(img, iconThumbSize)
 	if err != nil {
-		return loadedIcon{}, fmt.Errorf("生成图标预览失败：%w", err)
+		return loadedIcon{}, fmt.Errorf(tr("生成图标预览失败：%w"), err)
 	}
 	return loadedIcon{PNG: stored, Thumb: thumb, Width: w, Height: h}, nil
 }
@@ -85,20 +86,20 @@ func loadIconBytes(data []byte) (loadedIcon, error) {
 func decodePNGIcon(data []byte) (image.Image, int, int, error) {
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("图标 PNG 解析失败：%w", err)
+		return nil, 0, 0, fmt.Errorf(tr("图标 PNG 解析失败：%w"), err)
 	}
 	if format != "png" {
-		return nil, 0, 0, fmt.Errorf("图标只支持 PNG 或 ICO 文件")
+		return nil, 0, 0, errors.New(tr("图标只支持 PNG 或 ICO 文件"))
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 ||
 		cfg.Width > maxIconDimension || cfg.Height > maxIconDimension ||
 		int64(cfg.Width)*int64(cfg.Height) > maxIconPixels {
-		return nil, 0, 0, fmt.Errorf("图标尺寸过大（%d×%d，上限 %d×%d）",
+		return nil, 0, 0, fmt.Errorf(tr("图标尺寸过大（%d×%d，上限 %d×%d）"),
 			cfg.Width, cfg.Height, maxIconDimension, maxIconDimension)
 	}
 	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("图标 PNG 解析失败：%w", err)
+		return nil, 0, 0, fmt.Errorf(tr("图标 PNG 解析失败：%w"), err)
 	}
 	return img, cfg.Width, cfg.Height, nil
 }
@@ -109,7 +110,7 @@ func encodeScaledPNG(src image.Image, maxSide int) ([]byte, error) {
 	b := src.Bounds()
 	sw, sh := b.Dx(), b.Dy()
 	if sw <= 0 || sh <= 0 {
-		return nil, fmt.Errorf("图标尺寸无效")
+		return nil, errors.New(tr("图标尺寸无效"))
 	}
 	dw, dh := sw, sh
 	if m := max(sw, sh); m > maxSide {
@@ -168,7 +169,7 @@ func iconToPNG(data []byte) ([]byte, error) {
 		binary.LittleEndian.Uint16(data[2:4]) == 1 {
 		count := int(binary.LittleEndian.Uint16(data[4:6]))
 		if count > 256 {
-			return nil, fmt.Errorf("图标 ICO 条目数异常（%d）", count)
+			return nil, fmt.Errorf(tr("图标 ICO 条目数异常（%d）"), count)
 		}
 		var best []byte
 		bestArea := int64(-1)
@@ -200,9 +201,9 @@ func iconToPNG(data []byte) ([]byte, error) {
 			return best, nil
 		}
 		if sawPNG {
-			return nil, fmt.Errorf("图标 ICO 内的 PNG 条目已损坏，请换 PNG 图标")
+			return nil, errors.New(tr("图标 ICO 内的 PNG 条目已损坏，请换 PNG 图标"))
 		}
-		return nil, fmt.Errorf("该 ICO 不含 PNG 条目（仅 BMP），请换 PNG 图标")
+		return nil, errors.New(tr("该 ICO 不含 PNG 条目（仅 BMP），请换 PNG 图标"))
 	}
-	return nil, fmt.Errorf("图标只支持 PNG 或 ICO 文件")
+	return nil, errors.New(tr("图标只支持 PNG 或 ICO 文件"))
 }

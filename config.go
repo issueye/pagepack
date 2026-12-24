@@ -43,20 +43,20 @@ func (p ProxyConfig) Validate() error {
 		return nil
 	case ProxyHTTP, ProxySOCKS5:
 	default:
-		return fmt.Errorf("未知代理类型 %q", p.Type)
+		return fmt.Errorf(tr("未知代理类型 %q"), p.Type)
 	}
 	host := strings.TrimSpace(p.Host)
 	if host == "" {
-		return fmt.Errorf("代理主机不能为空")
+		return errors.New(tr("代理主机不能为空"))
 	}
 	if strings.Contains(host, "://") || strings.ContainsAny(host, "/@ \t") {
-		return fmt.Errorf("代理主机只填域名或 IP，不要带协议/路径：%q", p.Host)
+		return fmt.Errorf(tr("代理主机只填域名或 IP，不要带协议/路径：%q"), p.Host)
 	}
 	if p.Port < 1 || p.Port > 65535 {
-		return fmt.Errorf("代理端口需在 1-65535，当前 %d", p.Port)
+		return fmt.Errorf(tr("代理端口需在 1-65535，当前 %d"), p.Port)
 	}
 	if p.Password != "" && strings.TrimSpace(p.Username) == "" {
-		return fmt.Errorf("填了代理密码但没填用户名")
+		return errors.New(tr("填了代理密码但没填用户名"))
 	}
 	return nil
 }
@@ -73,11 +73,11 @@ func (p ProxyConfig) serverArg() string {
 
 func (p ProxyConfig) summary() string {
 	if !p.Enabled() {
-		return "直连"
+		return tr("直连")
 	}
 	s := fmt.Sprintf("%s %s", strings.ToUpper(string(p.Type)), net.JoinHostPort(strings.TrimSpace(p.Host), strconv.Itoa(p.Port)))
 	if p.Username != "" {
-		s += "（带认证）"
+		s = trf("%s（带认证）", s)
 	}
 	return s
 }
@@ -114,7 +114,7 @@ func (c *AppConfig) defaults() {
 
 func (c AppConfig) Validate() error {
 	if strings.TrimSpace(c.Name) == "" {
-		return fmt.Errorf("应用名不能为空")
+		return errors.New(tr("应用名不能为空"))
 	}
 	u, err := normalizeURL(c.URL)
 	if err != nil {
@@ -122,13 +122,13 @@ func (c AppConfig) Validate() error {
 	}
 	parsed, err := url.Parse(u)
 	if err != nil || parsed.Host == "" {
-		return fmt.Errorf("起始 URL 不合法：%q", c.URL)
+		return fmt.Errorf(tr("起始 URL 不合法：%q"), c.URL)
 	}
 	if c.Width < 320 || c.Width > 7680 {
-		return fmt.Errorf("窗口宽需在 320-7680，当前 %d", c.Width)
+		return fmt.Errorf(tr("窗口宽需在 320-7680，当前 %d"), c.Width)
 	}
 	if c.Height < 240 || c.Height > 4320 {
-		return fmt.Errorf("窗口高需在 240-4320，当前 %d", c.Height)
+		return fmt.Errorf(tr("窗口高需在 240-4320，当前 %d"), c.Height)
 	}
 	return c.Proxy.Validate()
 }
@@ -136,13 +136,13 @@ func (c AppConfig) Validate() error {
 func normalizeURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", fmt.Errorf("起始 URL 不能为空")
+		return "", errors.New(tr("起始 URL 不能为空"))
 	}
 	if !strings.Contains(s, "://") {
 		s = "https://" + s
 	}
 	if !strings.HasPrefix(s, "https://") && !strings.HasPrefix(s, "http://") {
-		return "", fmt.Errorf("只支持 http/https 地址")
+		return "", errors.New(tr("只支持 http/https 地址"))
 	}
 	return s, nil
 }
@@ -194,7 +194,7 @@ func readTailConfig(path string) (*AppConfig, error) {
 	}
 	n := int64(binary.LittleEndian.Uint32(footer[:4]))
 	if n <= 0 || n > size-12 || n > 64<<20 {
-		return nil, fmt.Errorf("尾部配置长度不合法：%d", n)
+		return nil, fmt.Errorf(tr("尾部配置长度不合法：%d"), n)
 	}
 	data := make([]byte, n)
 	if _, err := f.ReadAt(data, size-12-n); err != nil {
@@ -202,11 +202,11 @@ func readTailConfig(path string) (*AppConfig, error) {
 	}
 	var cfg AppConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("尾部配置解析失败：%w", err)
+		return nil, fmt.Errorf(tr("尾部配置解析失败：%w"), err)
 	}
 	cfg.defaults()
 	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("尾部配置不合法：%w", err)
+		return nil, fmt.Errorf(tr("尾部配置不合法：%w"), err)
 	}
 	return &cfg, nil
 }
@@ -319,7 +319,7 @@ func packWriteError(err error, outPath string) error {
 		strings.Contains(msg, "being used by another process") ||
 		strings.Contains(msg, "Access is denied") ||
 		strings.Contains(msg, "text file busy") {
-		return fmt.Errorf("无法写入 %s：文件可能正被占用，请先关闭正在运行的同名应用（或换一个输出路径）后重试", outPath)
+		return fmt.Errorf(tr("无法写入 %s：文件可能正被占用，请先关闭正在运行的同名应用（或换一个输出路径）后重试"), outPath)
 	}
 	return err
 }

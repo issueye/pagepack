@@ -31,7 +31,7 @@ func (st *appState) downloadsButton() {
 				Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
 			},
 		})
-	btn.OnClick(st.guard("打开下载列表", st.toggleDownloads))
+	btn.OnClick(st.guard(tr("打开下载列表"), st.toggleDownloads))
 }
 
 // toggleDownloads 点按钮开/关下载面板；异常时重置面板句柄，
@@ -41,8 +41,8 @@ func (st *appState) toggleDownloads() {
 		if r := recover(); r != nil {
 			st.dlWin = nil
 			st.dlVisible = false
-			appendAppLog("切换下载列表", r)
-			st.setStatus(fmt.Sprintf("打开下载列表出错（已记录到 pagepack-app.log）：%v", r))
+			appendAppLog(tr("切换下载列表"), r)
+			st.setStatus(trf("打开下载列表出错（已记录到 pagepack-app.log）：%v", r))
 		}
 	}()
 	if st.dlVisible {
@@ -69,8 +69,8 @@ func (st *appState) showDownloads() {
 		if r := recover(); r != nil {
 			st.dlWin = nil
 			st.dlVisible = false
-			appendAppLog("弹出下载列表", r)
-			st.setStatus(fmt.Sprintf("打开下载列表出错（已记录到 pagepack-app.log）：%v", r))
+			appendAppLog(tr("弹出下载列表"), r)
+			st.setStatus(trf("打开下载列表出错（已记录到 pagepack-app.log）：%v", r))
 		}
 	}()
 	if st.win == nil || st.appearance == nil {
@@ -80,7 +80,7 @@ func (st *appState) showDownloads() {
 	if st.dlWin == nil {
 		pos := &mygo.Point{X: bounds.X, Y: bounds.Y}
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "下载",
+			Title:           tr("下载"),
 			Width:           bounds.Width,
 			Height:          bounds.Height,
 			Position:        pos,
@@ -231,7 +231,7 @@ func (st *appState) downloadsCard() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Width(s.Fill)).Children(func() {
 			ui.Icon(lucide.Download()).BaseStyle(s.Size(15)).
 				Style(s.TextColor(func() s.Color { return tokens().Foreground })).AccessHidden(true)
-			ui.Text("下载").BaseStyle(s.FontSize(13.5),
+			ui.Text(tr("下载")).BaseStyle(s.FontSize(13.5),
 				s.FontWeight(kit.TypeScale.HeadingWeight), s.SingleLine(true)).
 				Style(s.TextColor(func() s.Color { return tokens().Foreground }))
 			ui.Spacer()
@@ -241,7 +241,7 @@ func (st *appState) downloadsCard() {
 					Leading: func() { ui.Icon(lucide.X()).BaseStyle(s.Size(14)).AccessHidden(true) },
 					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Width(26), s.Radius(999)},
 				},
-			}).OnClick(st.guard("关闭下载列表", st.hideDownloads))
+			}).OnClick(st.guard(tr("关闭下载列表"), st.hideDownloads))
 		})
 		st.downloadsPanel()
 	})
@@ -256,33 +256,33 @@ func (st *appState) downloadsPanel() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Width(s.Fill)).Children(func() {
 			ui.Text(func() string {
 				if n := activeDownloads(st.downloads.Get()); n > 0 {
-					return fmt.Sprintf("%d 条进行中 · 保存到系统「下载」目录", n)
+					return trf("%d 条进行中 · 保存到系统「下载」目录", n)
 				}
-				return "保存到系统「下载」目录"
+				return tr("保存到系统「下载」目录")
 			}).BaseStyle(s.FontSize(11.5), s.SingleLine(true)).
 				Style(s.TextColor(func() s.Color { return tokens().TextSecondary }))
 			ui.Spacer()
-			kit.Button("打开下载目录", kit.ButtonOptions{
+			kit.Button(tr("打开下载目录"), kit.ButtonOptions{
 				Variant: kit.Secondary, Size: kit.Small,
 				Override: kit.Override{
 					Leading: func() { ui.Icon(lucide.FolderOpen()).BaseStyle(s.Size(13)).AccessHidden(true) },
 					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
 				},
-			}).OnClick(st.guard("打开下载目录", func() { st.openPath(downloadsDir()) }))
-			kit.Button("清空记录", kit.ButtonOptions{
+			}).OnClick(st.guard(tr("打开下载目录"), func() { st.openPath(downloadsDir()) }))
+			kit.Button(tr("清空记录"), kit.ButtonOptions{
 				Variant: kit.Ghost, Size: kit.Small,
 				Override: kit.Override{Style: []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)}},
-			}).OnClick(st.guard("清空下载记录", st.clearDownloads))
+			}).OnClick(st.guard(tr("清空下载记录"), st.clearDownloads))
 		})
 		kit.ScrollArea(kit.ScrollAreaOptions{
-			Label: "下载记录", FadeEdges: true,
+			Label: tr("下载记录"), FadeEdges: true,
 			FadeColorFunc: func() s.Color { return tokens().Surface },
 			Style:         []s.Attr{s.Grow(1), s.Width(s.Fill), s.MinHeight(0)},
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(8)).Children(func() {
 				ui.Show(func() bool { return len(st.downloads.Get()) == 0 }, func() {
-					kit.EmptyState("还没有下载记录", kit.NoticeOptions{
-						Description: "在页面里下载文件后，文件名、进度和保存路径会显示在这里。",
+					kit.EmptyState(tr("还没有下载记录"), kit.NoticeOptions{
+						Description: tr("在页面里下载文件后，文件名、进度和保存路径会显示在这里。"),
 					})
 				})
 				ui.For(st.downloads, func(r downloadRecord) string { return r.ID },
@@ -317,7 +317,7 @@ func (st *appState) downloadRow(r downloadRecord) {
 			if r.Total > 0 {
 				frac = float64(r.Received) / float64(r.Total)
 			}
-			kit.Progress(frac, "下载进度", s.Width(s.Fill))
+			kit.Progress(frac, tr("下载进度"), s.Width(s.Fill))
 		}
 		if r.Path != "" {
 			ui.Text(r.Path).BaseStyle(s.FontSize(11.5), s.SingleLine(true)).
@@ -344,29 +344,29 @@ func (st *appState) downloadRow(r downloadRecord) {
 			Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 			if r.Status == downloadDone && r.Path != "" {
-				kit.Button("打开文件", kit.ButtonOptions{
+				kit.Button(tr("打开文件"), kit.ButtonOptions{
 					Variant: kit.Secondary, Size: kit.Small,
 					Override: kit.Override{
 						Leading: func() { ui.Icon(lucide.ExternalLink()).BaseStyle(s.Size(12)).AccessHidden(true) },
 						Style:   []s.Attr{s.MinHeight(24), s.Height(24), s.Radius(999)},
 					},
-				}).OnClick(st.guard("打开下载文件", func() { st.openPath(r.Path) }))
-				kit.Button("打开所在文件夹", kit.ButtonOptions{
+				}).OnClick(st.guard(tr("打开下载文件"), func() { st.openPath(r.Path) }))
+				kit.Button(tr("打开所在文件夹"), kit.ButtonOptions{
 					Variant: kit.Ghost, Size: kit.Small,
 					Override: kit.Override{
 						Leading: func() { ui.Icon(lucide.FolderOpen()).BaseStyle(s.Size(12)).AccessHidden(true) },
 						Style:   []s.Attr{s.MinHeight(24), s.Height(24), s.Radius(999)},
 					},
-				}).OnClick(st.guard("定位下载文件", func() { st.revealPath(r.Path) }))
+				}).OnClick(st.guard(tr("定位下载文件"), func() { st.revealPath(r.Path) }))
 			}
 			if r.Status == downloadFailed {
-				kit.Button("清除", kit.ButtonOptions{
+				kit.Button(tr("清除"), kit.ButtonOptions{
 					Variant: kit.Ghost, Size: kit.Small,
 					Override: kit.Override{
 						Leading: func() { ui.Icon(lucide.Trash2()).BaseStyle(s.Size(12)).AccessHidden(true) },
 						Style:   []s.Attr{s.MinHeight(24), s.Height(24), s.Radius(999)},
 					},
-				}).OnClick(st.guard("清除下载记录", func() { st.removeDownload(r.ID) }))
+				}).OnClick(st.guard(tr("清除下载记录"), func() { st.removeDownload(r.ID) }))
 			}
 		})
 	})
@@ -394,9 +394,9 @@ func (st *appState) clearDownloads() {
 	st.downloads.Set(kept)
 	st.persistDownloads()
 	if len(kept) > 0 {
-		st.setStatus("下载记录已清空（进行中的保留）")
+		st.setStatus(tr("下载记录已清空（进行中的保留）"))
 	} else {
-		st.setStatus("下载记录已清空")
+		st.setStatus(tr("下载记录已清空"))
 	}
 }
 
@@ -415,24 +415,24 @@ func (st *appState) removeDownload(id string) {
 // Shell 调用放 goroutine，结果经 Window.Update 回主线程写状态。
 func (st *appState) openPath(path string) {
 	if path == "" {
-		st.setStatus("打开失败：路径为空")
+		st.setStatus(tr("打开失败：路径为空"))
 		return
 	}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				appendAppLog("打开路径", r)
+				appendAppLog(tr("打开路径"), r)
 				st.updateUI(func() {
-					st.setStatus(fmt.Sprintf("打开出错（已记录到 pagepack-app.log）：%v", r))
+					st.setStatus(trf("打开出错（已记录到 pagepack-app.log）：%v", r))
 				})
 			}
 		}()
 		err := mygo.Shell.OpenPath(path)
 		st.updateUI(func() {
 			if err != nil {
-				st.setStatus("打开失败：" + err.Error() + "（" + path + "）")
+				st.setStatus(trf("打开失败：%s（%s）", err.Error(), path))
 			} else {
-				st.setStatus("已打开：" + path)
+				st.setStatus(trf("已打开：%s", path))
 			}
 		})
 	}()
@@ -444,9 +444,9 @@ func (st *appState) revealPath(path string) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				appendAppLog("定位文件", r)
+				appendAppLog(tr("定位文件"), r)
 				st.updateUI(func() {
-					st.setStatus(fmt.Sprintf("定位出错（已记录到 pagepack-app.log）：%v", r))
+					st.setStatus(trf("定位出错（已记录到 pagepack-app.log）：%v", r))
 				})
 			}
 		}()
@@ -455,9 +455,9 @@ func (st *appState) revealPath(path string) {
 			openErr := mygo.Shell.OpenPath(dir)
 			st.updateUI(func() {
 				if openErr != nil {
-					st.setStatus("文件已不在原处，打开目录也失败：" + openErr.Error())
+					st.setStatus(trf("文件已不在原处，打开目录也失败：%s", openErr.Error()))
 				} else {
-					st.setStatus("文件已不在原处，已打开所在目录：" + dir)
+					st.setStatus(trf("文件已不在原处，已打开所在目录：%s", dir))
 				}
 			})
 			return
@@ -465,7 +465,7 @@ func (st *appState) revealPath(path string) {
 		err := mygo.Shell.RevealItem(path)
 		st.updateUI(func() {
 			if err != nil {
-				st.setStatus("定位文件失败：" + err.Error() + "（" + path + "）")
+				st.setStatus(trf("定位文件失败：%s（%s）", err.Error(), path))
 			}
 		})
 	}()

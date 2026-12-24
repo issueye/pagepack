@@ -149,7 +149,7 @@ func (st *appState) guard(name string, fn func()) func() {
 		defer func() {
 			if r := recover(); r != nil {
 				appendAppLog(name, r)
-				st.setStatus(fmt.Sprintf("%s出错（已记录到 pagepack-app.log）：%v", name, r))
+				st.setStatus(trf("%s出错（已记录到 pagepack-app.log）：%v", name, r))
 			}
 		}()
 		fn()
@@ -184,7 +184,7 @@ func permissionAllowed(homeHost string, req mygo.PermissionRequest) bool {
 func runApp(cfg AppConfig) {
 	defer func() {
 		if r := recover(); r != nil {
-			appendAppLog("打包应用", r)
+			appendAppLog(tr("打包应用"), r)
 			panic(r) // 已留日志，再向上抛，不假装无事
 		}
 	}()
@@ -221,7 +221,7 @@ func runApp(cfg AppConfig) {
 		rename:    ui.NewSignal(""),
 		downloads: ui.NewSignalFunc(records, nil),
 		diagItems: ui.NewSignalFunc([]diagItem{}, nil), diagCopied: ui.NewSignal(""),
-		status: ui.NewSignal("正在加载 " + startURL + "｜代理：" + cfg.Proxy.summary())}
+		status: ui.NewSignal(trf("正在加载 %s｜代理：%s", startURL, cfg.Proxy.summary()))}
 	st.refreshAccounts()
 	if bookErr != nil {
 		st.logLine(trf("账号清单损坏，已回退为单个账号（原文件保留未覆盖）：%s", bookErr.Error()))
@@ -240,12 +240,12 @@ func runApp(cfg AppConfig) {
 		if !mygo.App.RequestSingleInstanceLock() {
 			return // 已有实例在运行，命令行已转交它
 		}
-		st.singleState, st.singleOK = "已锁定（双击再次启动唤回本窗口）", diagOK
+		st.singleState, st.singleOK = tr("已锁定（双击再次启动唤回本窗口）"), diagOK
 	} else {
-		st.singleState, st.singleOK = "未启用（配置关闭，可多开）", diagUnknown
+		st.singleState, st.singleOK = tr("未启用（配置关闭，可多开）"), diagUnknown
 	}
 	applyProxyEnv(cfg.Proxy)
-	st.logLine("启动 " + cfg.Name + " " + cfg.URL + " 代理：" + cfg.Proxy.summary())
+	st.logLine(trf("启动 %s %s 代理：%s", cfg.Name, cfg.URL, cfg.Proxy.summary()))
 	mygo.App.WhenReady(func() {
 		// 深浅色跟随系统（与构建器一致）。
 		appearance := kit.NewAppearance(mygo.Theme.IsDark(), kit.Neutral)
@@ -296,7 +296,7 @@ func shouldHideOnClose(quitting bool) bool { return !quitting }
 // 不得拦截关窗（关窗即退出）。
 func (st *appState) setupTray(icon []byte) bool {
 	menu := mygo.NewMenu([]*mygo.MenuItem{
-		{Label: "打开 " + st.cfg.Name, Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: trf("打开 %s", st.cfg.Name), Click: func(*mygo.MenuItem, *mygo.Window) {
 			st.updateUI(func() {
 				if st.win != nil {
 					st.win.Show()
@@ -304,14 +304,14 @@ func (st *appState) setupTray(icon []byte) bool {
 				}
 			})
 		}},
-		{Label: "刷新", Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: tr("刷新"), Click: func(*mygo.MenuItem, *mygo.Window) {
 			st.updateUI(func() {
 				if tab := st.activeTab(); tab != nil && tab.wv != nil {
 					tab.wv.Page().Reload()
 				}
 			})
 		}},
-		{Label: "一键自检", Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: tr("一键自检"), Click: func(*mygo.MenuItem, *mygo.Window) {
 			st.updateUI(func() {
 				if st.win != nil {
 					st.win.Show()
@@ -321,17 +321,17 @@ func (st *appState) setupTray(icon []byte) bool {
 			})
 		}},
 		mygo.Separator(),
-		{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
+		{Label: tr("退出"), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 	})
 	tray, err := mygo.NewTray(mygo.TrayOptions{Icon: icon, ToolTip: st.cfg.Name, Menu: menu})
 	if err != nil {
 		// 托盘不可用（如无 StatusNotifier 的 Linux）降级：
 		// 关窗即退出，不困住用户。
-		st.trayState, st.trayOK = "创建失败，关窗将退出："+err.Error(), diagWarn
-		st.setStatus("托盘不可用，关窗将退出：" + err.Error())
+		st.trayState, st.trayOK = trf("创建失败，关窗将退出：%s", err.Error()), diagWarn
+		st.setStatus(trf("托盘不可用，关窗将退出：%s", err.Error()))
 		return false
 	}
-	st.trayState, st.trayOK = "创建成功（关窗最小化到托盘）", diagOK
+	st.trayState, st.trayOK = tr("创建成功（关窗最小化到托盘）"), diagOK
 	tray.OnClick(func() {
 		st.updateUI(func() {
 			if st.win != nil {
@@ -345,8 +345,8 @@ func (st *appState) setupTray(icon []byte) bool {
 
 func (st *appState) setupWebView(win *mygo.Window) {
 	if !mygo.WebViewAvailable() {
-		st.webviewState, st.webviewOK = "不可用（Windows 需安装 WebView2 Runtime）", diagBad
-		st.setStatus("系统 WebView 不可用（Windows 需 WebView2 Runtime）")
+		st.webviewState, st.webviewOK = tr("不可用（Windows 需安装 WebView2 Runtime）"), diagBad
+		st.setStatus(tr("系统 WebView 不可用（Windows 需 WebView2 Runtime）"))
 		return
 	}
 	// 弹窗是独立 Window，其 Page 不继承主 WebView 的处理器：
@@ -362,11 +362,11 @@ func (st *appState) setupWebView(win *mygo.Window) {
 		}
 	})
 	if _, err := st.ensureTab(st.book.ActiveID); err != nil {
-		st.webviewState, st.webviewOK = "创建失败："+err.Error(), diagBad
+		st.webviewState, st.webviewOK = trf("创建失败：%s", err.Error()), diagBad
 		st.setStatus(trf("创建账号标签失败：%s", err.Error()))
 		return
 	}
-	st.webviewState, st.webviewOK = "可用（已创建）", diagOK
+	st.webviewState, st.webviewOK = tr("可用（已创建）"), diagOK
 	st.ready.Set(true) // 触发保留模式视图把 WebView 放进内容区
 	st.refreshAccounts()
 }
@@ -442,7 +442,7 @@ func (st *appState) ensureTab(id string) (*accountTab, error) {
 	// 不抢地址栏/状态栏；活跃标签才更新界面。
 	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		if st.book.ActiveID == id {
-			st.setStatus("正在加载 " + e.URL + "｜代理：" + st.cfg.Proxy.summary())
+			st.setStatus(trf("正在加载 %s｜代理：%s", e.URL, st.cfg.Proxy.summary()))
 		}
 	})
 	page.OnDidNavigate(func(u string) {
@@ -458,24 +458,24 @@ func (st *appState) ensureTab(id string) (*accountTab, error) {
 	})
 	page.OnDidFinishLoad(func() {
 		if st.book.ActiveID == id {
-			st.setStatus("已加载｜代理：" + st.cfg.Proxy.summary())
+			st.setStatus(trf("已加载｜代理：%s", st.cfg.Proxy.summary()))
 		}
 	})
 	page.OnRenderProcessGone(func(reason string) {
 		if st.book.ActiveID == id {
-			st.setStatus("页面渲染进程退出：" + reason + "（点刷新重试）")
+			st.setStatus(trf("页面渲染进程退出：%s（点刷新重试）", reason))
 		} else {
-			st.logLine("后台标签渲染进程退出（" + id + "）：" + reason)
+			st.logLine(trf("后台标签渲染进程退出（%s）：%s", id, reason))
 		}
 	})
 	page.OnDidFailLoad(func(e *mygo.LoadError) {
 		// 代理失败明示，不静默直连重试。
-		msg := fmt.Sprintf("加载失败（%d）：%s（代理：%s，不会自动直连）",
+		msg := trf("加载失败（%d）：%s（代理：%s，不会自动直连）",
 			e.Code, e.Description, st.cfg.Proxy.summary())
 		if st.book.ActiveID == id {
 			st.setStatus(msg)
 		} else {
-			st.logLine("后台标签" + msg)
+			st.logLine(trf("后台标签：%s", msg))
 		}
 	})
 	start := st.cfg.URL
@@ -483,7 +483,7 @@ func (st *appState) ensureTab(id string) (*accountTab, error) {
 		start = acc.LastURL
 	}
 	if err := page.LoadURL(start); err != nil {
-		st.setStatus("加载起始页失败：" + err.Error())
+		st.setStatus(trf("加载起始页失败：%s", err.Error()))
 	}
 	return tab, nil
 }
@@ -639,7 +639,7 @@ func (st *appState) popupTab() *accountTab {
 	if tab := st.tabs[id]; tab != nil {
 		return tab
 	}
-	st.logLine("弹窗所属账号未知，处理器按当前账号注册")
+	st.logLine(tr("弹窗所属账号未知，处理器按当前账号注册"))
 	return st.activeTab()
 }
 
@@ -710,7 +710,7 @@ func (st *appState) setupPageHandlers(page *mygo.Page, tab *accountTab) {
 	// mygo 同步建窗，队列顺序与弹窗一一对应。
 	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
 		if !popupSchemeAllowed(req.URL) {
-			st.setStatus("已拦截弹窗：" + req.URL)
+			st.setStatus(trf("已拦截弹窗：%s", req.URL))
 			return nil
 		}
 		if tab != nil {
@@ -971,7 +971,7 @@ func (st *appState) view(appearance *kit.Appearance) {
 			ui.Key6, ui.Key7, ui.Key8, ui.Key9}
 		for i, key := range digits {
 			n := i + 1
-			ui.Shortcut(ui.Ctrl, key, st.guard("Ctrl+数字", func() {
+			ui.Shortcut(ui.Ctrl, key, st.guard(tr("Ctrl+数字"), func() {
 				if id := st.book.nthOpenAccountID(n); id != "" {
 					st.activateAccount(id)
 				}
@@ -999,10 +999,10 @@ func (st *appState) view(appearance *kit.Appearance) {
 					})
 				},
 				Trailing: func() {
-					kit.BadgeWith("代理："+st.cfg.Proxy.summary(), kit.BadgeOptions{Pill: true})
+					kit.BadgeWith(trf("代理：%s", st.cfg.Proxy.summary()), kit.BadgeOptions{Pill: true})
 					st.diagButton()
 					st.downloadsButton()
-					kit.Button("刷新", kit.ButtonOptions{
+					kit.Button(tr("刷新"), kit.ButtonOptions{
 						Variant: kit.Secondary, Size: kit.Small,
 						Override: kit.Override{
 							Leading: func() { ui.Icon(lucide.RefreshCw()).BaseStyle(s.Size(13)).AccessHidden(true) },
@@ -1020,22 +1020,22 @@ func (st *appState) view(appearance *kit.Appearance) {
 			}
 			if st.cfg.ShowAddressBar {
 				ui.Row().Style(s.Padding(6, 12, 0, 12), s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-					kit.Button("后退", kit.ButtonOptions{Variant: kit.Ghost, Size: kit.Small}).
+					kit.Button(tr("后退"), kit.ButtonOptions{Variant: kit.Ghost, Size: kit.Small}).
 						OnClick(func() {
 							if tab := st.activeTab(); tab != nil && tab.wv != nil {
 								tab.wv.Page().GoBack()
 							}
 						})
-					kit.Button("前进", kit.ButtonOptions{Variant: kit.Ghost, Size: kit.Small}).
+					kit.Button(tr("前进"), kit.ButtonOptions{Variant: kit.Ghost, Size: kit.Small}).
 						OnClick(func() {
 							if tab := st.activeTab(); tab != nil && tab.wv != nil {
 								tab.wv.Page().GoForward()
 							}
 						})
 					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-						kit.TextInput(st.address, kit.InputOptions{Label: "地址", Placeholder: "https://…"})
+						kit.TextInput(st.address, kit.InputOptions{Label: tr("地址"), Placeholder: "https://…"})
 					})
-					kit.Button("前往", kit.ButtonOptions{
+					kit.Button(tr("前往"), kit.ButtonOptions{
 						Variant: kit.Primary, Size: kit.Small,
 						Override: kit.Override{Style: []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)}},
 					}).OnClick(func() {
@@ -1082,7 +1082,7 @@ func (st *appState) view(appearance *kit.Appearance) {
 					})
 				})
 			})
-			kit.StatusBar("状态", func() {
+			kit.StatusBar(tr("状态"), func() {
 				ui.Text(st.status).BaseStyle(s.FontSize(11.5), s.SingleLine(true), s.MinWidth(0))
 			})
 		})

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -78,7 +79,12 @@ func TestEnTextComplete(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, m := range re.FindAllStringSubmatch(string(data), -1) {
-			used[m[1]] = true
+			// 还原转义（\n 等），与运行时 key 一致。
+			if unq, err := strconv.Unquote(`"` + m[1] + `"`); err == nil {
+				used[unq] = true
+			} else {
+				used[m[1]] = true
+			}
 		}
 	}
 	if len(used) == 0 {
@@ -99,5 +105,72 @@ func TestEnTextComplete(t *testing.T) {
 		if !used[zh] {
 			t.Errorf("enText 死条目（无 tr/trf 引用）: %q", zh)
 		}
+	}
+}
+
+// TestNoHardcodedChinese 守卫：非测试源码里中文字符串字面量
+// 必须经 tr/trf 取词（i18n.go 文案表本身除外）。唯一例外是
+// accounts.go 解析双语默认账号名的 Sscanf 格式串——它匹配的
+// 是已存在的用户数据，两种语言都要认，不能随界面语言变。
+func TestNoHardcodedChinese(t *testing.T) {
+	allow := map[string]bool{
+		`accounts.go:"账号 %d"`: true,
+	}
+	lit := regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+	zh := regexp.MustCompile(`[\x{4e00}-\x{9fff}]`)
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") || f == "i18n.go" {
+			continue
+		}
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "//") {
+				continue
+			}
+			for _, loc := range lit.FindAllStringIndex(line, -1) {
+				s := line[loc[0]:loc[1]]
+				if !zh.MatchString(s) {
+					continue
+				}
+				before := strings.TrimSpace(line[:loc[0]])
+				if strings.HasSuffix(before, "tr(") || strings.HasSuffix(before, "trf(") {
+					continue
+				}
+				if allow[f+":"+s] {
+					continue
+				}
+				t.Errorf("%s:%d 硬编码中文未走文案表: %s", f, i+1, s)
+			}
+		}
+	}
+}
+
+// TestEnglishRenderingSpotChecks 英文下关键文案确实切换：
+// 自检结论、下载状态、代理摘要、账号默认名。
+func TestEnglishRenderingSpotChecks(t *testing.T) {
+	defer func() { currentLang = langZH }()
+	currentLang = langEN
+	if got := diagOK.label(); got != "OK" {
+		t.Errorf("diag label en: %q", got)
+	}
+	if got := (downloadRecord{Status: downloadDone}).statusText(); got != "Completed" {
+		t.Errorf("download status en: %q", got)
+	}
+	if got := (ProxyConfig{Type: ProxyDirect}).summary(); got != "Direct" {
+		t.Errorf("proxy summary en: %q", got)
+	}
+	if got := defaultAccountBook().Accounts[0].Name; got != "Account 1" {
+		t.Errorf("default account name en: %q", got)
+	}
+	currentLang = langZH
+	if got := defaultAccountBook().Accounts[0].Name; got != "账号 1" {
+		t.Errorf("default account name zh: %q", got)
 	}
 }

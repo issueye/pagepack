@@ -8,7 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -327,11 +327,11 @@ func decryptSecret(enc string, key []byte) (string, error) {
 	}
 	raw, ok := strings.CutPrefix(enc, "v1:")
 	if !ok {
-		return "", fmt.Errorf("代理密码密文格式未知")
+		return "", errors.New(tr("代理密码密文格式未知"))
 	}
 	sealed, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
-		return "", fmt.Errorf("代理密码密文损坏")
+		return "", errors.New(tr("代理密码密文损坏"))
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -342,11 +342,11 @@ func decryptSecret(enc string, key []byte) (string, error) {
 		return "", err
 	}
 	if len(sealed) < gcm.NonceSize() {
-		return "", fmt.Errorf("代理密码密文损坏")
+		return "", errors.New(tr("代理密码密文损坏"))
 	}
 	plain, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], nil)
 	if err != nil {
-		return "", fmt.Errorf("代理密码解密失败（应用库可能来自另一台机器，请编辑重填密码）")
+		return "", errors.New(tr("代理密码解密失败（应用库可能来自另一台机器，请编辑重填密码）"))
 	}
 	return string(plain), nil
 }
@@ -373,7 +373,7 @@ func (e appEntry) fullConfig() (AppConfig, error) {
 		if cfg, err := readTailConfig(e.Out); err == nil && cfg != nil {
 			return *cfg, nil
 		}
-		return AppConfig{}, fmt.Errorf("这是旧版记录，配置不完整且产物文件读不到尾部配置：请先「编辑配置」补全（尤其代理）再重新打包")
+		return AppConfig{}, errors.New(tr("这是旧版记录，配置不完整且产物文件读不到尾部配置：请先「编辑配置」补全（尤其代理）再重新打包"))
 	}
 	cfg := e.Config
 	pass, err := decryptSecret(e.PasswordEnc, machineKey())
@@ -402,15 +402,15 @@ const (
 func (k opKind) label() string {
 	switch k {
 	case opPack:
-		return "打包"
+		return tr("打包")
 	case opRepack:
-		return "重新打包"
+		return tr("重新打包")
 	case opLaunch:
-		return "启动"
+		return tr("启动")
 	case opEdit:
-		return "编辑配置"
+		return tr("编辑配置")
 	case opRemove:
-		return "移除"
+		return tr("移除")
 	default:
 		return string(k)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -54,12 +55,12 @@ func isNetworkDownload(rawURL string) bool {
 // 下载经哪条代理（或直连/本地生成）。不含代理凭据。
 func downloadVia(p ProxyConfig, rawURL string) string {
 	if !isNetworkDownload(rawURL) {
-		return "本地生成（无网络）"
+		return tr("本地生成（无网络）")
 	}
 	if p.Enabled() {
-		return "经代理 " + p.summary()
+		return trf("经代理 %s", p.summary())
 	}
-	return "直连"
+	return tr("直连")
 }
 
 // downloadFailure 给网络下载失败补上代理上下文：配置了代理时
@@ -68,7 +69,7 @@ func downloadFailure(err error, p ProxyConfig, rawURL string) error {
 	if err == nil || !p.Enabled() || !isNetworkDownload(rawURL) {
 		return err
 	}
-	return fmt.Errorf("%w（经代理 %s，未自动直连）", err, p.summary())
+	return fmt.Errorf(tr("%w（经代理 %s，未自动直连）"), err, p.summary())
 }
 
 func (r downloadRecord) percent() int {
@@ -90,16 +91,16 @@ func (r downloadRecord) statusText() string {
 	switch r.Status {
 	case downloadRunning:
 		if p := r.percent(); p >= 0 {
-			return fmt.Sprintf("下载中 %d%%", p)
+			return trf("下载中 %d%%", p)
 		}
-		return "下载中"
+		return tr("下载中")
 	case downloadDone:
-		return "已完成"
+		return tr("已完成")
 	case downloadFailed:
 		if r.Err != "" {
-			return "失败：" + r.Err
+			return trf("失败：%s", r.Err)
 		}
-		return "失败"
+		return tr("失败")
 	}
 	return string(r.Status)
 }
@@ -145,7 +146,7 @@ func loadDownloads(path string) []downloadRecord {
 	for i := range records {
 		if records[i].Status == downloadRunning {
 			records[i].Status = downloadFailed
-			records[i].Err = "应用退出，下载已中断"
+			records[i].Err = tr("应用退出，下载已中断")
 		}
 	}
 	if len(records) > downloadsMax {
@@ -241,14 +242,14 @@ func downloadButtonLabel(records []downloadRecord) string {
 	}
 	switch len(active) {
 	case 0:
-		return "下载"
+		return tr("下载")
 	case 1:
 		if p := active[0].percent(); p >= 0 {
-			return fmt.Sprintf("下载 %d%%", p)
+			return trf("下载 %d%%", p)
 		}
-		return "下载 · 1"
+		return tr("下载 · 1")
 	default:
-		return fmt.Sprintf("下载 · %d", len(active))
+		return trf("下载 · %d", len(active))
 	}
 }
 
@@ -286,7 +287,7 @@ func (st *appState) registerDownloads(page *mygo.Page, tab *accountTab) {
 			rec := downloadRecord{
 				ID: id, Name: sanitizeDownloadName(e.SuggestedName), URL: e.URL,
 				Status: downloadFailed, Via: via, Account: st.downloadAccountName(tab),
-				Err:       "无法确定保存路径：" + err.Error(),
+				Err:       trf("无法确定保存路径：%s", err.Error()),
 				StartedAt: now, FinishedAt: now,
 			}
 			st.updateUI(func() {
@@ -294,7 +295,7 @@ func (st *appState) registerDownloads(page *mygo.Page, tab *accountTab) {
 				st.persistDownloads()
 				st.showDownloads()
 			})
-			st.setStatus("下载取消：无法确定保存路径（" + err.Error() + "）")
+			st.setStatus(trf("下载取消：无法确定保存路径（%s）", err.Error()))
 			return
 		}
 		e.Path = path // 同步赋值，信号更新经 dispatcher
@@ -309,7 +310,7 @@ func (st *appState) registerDownloads(page *mygo.Page, tab *accountTab) {
 			// 下载开始自动弹出面板：文件名、保存完整路径、进度一眼可见。
 			st.showDownloads()
 		})
-		st.setStatus("正在下载（" + via + "）：" + filepath.Base(path) + " → " + path)
+		st.setStatus(trf("正在下载（%s）：%s → %s", via, filepath.Base(path), path))
 		// beta.14 的 ControlDownload 提供进度（主线程回调）；
 		// 百分比变化才更新记录，避免高频重渲染。
 		lastPercent := -2
@@ -330,8 +331,7 @@ func (st *appState) registerDownloads(page *mygo.Page, tab *accountTab) {
 				}
 			})
 			if percent >= 0 {
-				st.setStatus("正在下载（" + via + "）：" + filepath.Base(path) +
-					"（" + strconv.Itoa(percent) + "%）→ " + path)
+				st.setStatus(trf("正在下载（%s）：%s（%d%%）→ %s", via, filepath.Base(path), percent, path))
 			}
 		})
 	})
@@ -351,17 +351,17 @@ func (st *appState) registerDownloads(page *mygo.Page, tab *accountTab) {
 			}
 		})
 		if failErr != nil {
-			st.setStatus("下载失败：" + failErr.Error() + "（" + d.URL + "）")
+			st.setStatus(trf("下载失败：%s（%s）", failErr.Error(), d.URL))
 			return
 		}
-		st.setStatus("下载完成（" + downloadVia(st.cfg.Proxy, d.URL) + "）：" + d.Path)
+		st.setStatus(trf("下载完成（%s）：%s", downloadVia(st.cfg.Proxy, d.URL), d.Path))
 	})
 }
 
 // persistDownloads 落盘下载记录；失败只记日志，不打断下载。
 func (st *appState) persistDownloads() {
 	if err := saveDownloads(downloadsPath(), st.downloads.Peek()); err != nil {
-		st.logLine("下载记录保存失败：" + err.Error())
+		st.logLine(trf("下载记录保存失败：%s", err.Error()))
 	}
 }
 
@@ -380,7 +380,7 @@ func downloadsDir() string {
 func downloadPath(suggested string) (string, error) {
 	dir := downloadsDir()
 	if dir == "" {
-		return "", fmt.Errorf("无法确定下载目录")
+		return "", errors.New(tr("无法确定下载目录"))
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err

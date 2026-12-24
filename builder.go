@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -128,7 +129,7 @@ func (b *builderState) config() (AppConfig, error) {
 	if cfg.Proxy.Enabled() {
 		port, err := strconv.Atoi(strings.TrimSpace(b.proxyPort.Peek()))
 		if err != nil {
-			return cfg, fmt.Errorf("代理端口需为数字")
+			return cfg, errors.New(tr("代理端口需为数字"))
 		}
 		cfg.Proxy.Host = strings.TrimSpace(b.proxyHost.Peek())
 		cfg.Proxy.Port = port
@@ -196,7 +197,7 @@ func (b *builderState) guard(name string, fn func()) func() {
 		defer func() {
 			if r := recover(); r != nil {
 				appendBuilderLog(name, r)
-				b.fail("%s出错（已记录到 pagepack-builder.log）：%v", name, r)
+				b.fail(tr("%s出错（已记录到 pagepack-builder.log）：%v"), name, r)
 			}
 		}()
 		fn()
@@ -208,7 +209,7 @@ func (b *builderState) guardAsync(name string, fn func()) {
 	defer func() {
 		if r := recover(); r != nil {
 			appendBuilderLog(name, r)
-			b.failAsync("%s出错（已记录到 pagepack-builder.log）：%v", name, r)
+			b.failAsync(tr("%s出错（已记录到 pagepack-builder.log）：%v"), name, r)
 		}
 	}()
 	fn()
@@ -222,7 +223,7 @@ func (b *builderState) recordOp(kind opKind, ok bool, name, out, detail string) 
 	})
 	b.ops.Set(ops)
 	if err != nil {
-		b.status.Set(b.status.Peek() + fmt.Sprintf("（操作记录保存失败：%s）", err.Error()))
+		b.status.Set(b.status.Peek() + trf("（操作记录保存失败：%s）", err.Error()))
 	}
 }
 
@@ -241,7 +242,7 @@ func (b *builderState) pack() {
 	}
 	out := strings.TrimSpace(b.outPath.Peek())
 	if out == "" {
-		b.fail("输出路径不能为空")
+		b.fail("%s", tr("输出路径不能为空"))
 		return
 	}
 	editing := b.editingID.Peek()
@@ -252,13 +253,13 @@ func (b *builderState) pack() {
 	size, err := packApp(cfg, out)
 	if err != nil {
 		b.recordOp(kind, false, cfg.Name, out, err.Error())
-		b.fail("打包失败：%s", err.Error())
+		b.fail(tr("打包失败：%s"), err.Error())
 		return
 	}
 	entry, err := entryFromConfig(cfg, strings.TrimSpace(b.iconPath.Peek()), out, size, time.Now())
 	if err != nil {
-		b.recordOp(kind, false, cfg.Name, out, "入库失败："+err.Error())
-		b.fail("打包成功但入库失败：%s", err.Error())
+		b.recordOp(kind, false, cfg.Name, out, trf("入库失败：%s", err.Error()))
+		b.fail(tr("打包成功但入库失败：%s"), err.Error())
 		return
 	}
 	apps := b.apps.Peek()
@@ -270,10 +271,10 @@ func (b *builderState) pack() {
 		entry.LastLaunchAt = old.LastLaunchAt
 	}
 	apps = upsertApp(apps, entry)
-	msg := fmt.Sprintf("打包成功：%s（%.1f MiB），已加入应用库。未签名，首次运行需在 SmartScreen 里放行。",
+	msg := trf("打包成功：%s（%.1f MiB），已加入应用库。未签名，首次运行需在 SmartScreen 里放行。",
 		out, float64(size)/(1<<20))
 	if err := b.saveApps(apps); err != nil {
-		msg += fmt.Sprintf("（应用库保存失败：%s）", err.Error())
+		msg += trf("（应用库保存失败：%s）", err.Error())
 	}
 	b.editingID.Set("")
 	b.highlight.Set(entry.ID)
@@ -289,25 +290,25 @@ func (b *builderState) repackApp(e appEntry) {
 	cfg, err := e.fullConfig()
 	if err != nil {
 		b.recordOp(opRepack, false, e.name(), e.Out, err.Error())
-		b.fail("重新打包失败：%s", err.Error())
+		b.fail(tr("重新打包失败：%s"), err.Error())
 		return
 	}
 	size, err := packApp(cfg, e.Out)
 	if err != nil {
 		b.recordOp(opRepack, false, e.name(), e.Out, err.Error())
-		b.fail("重新打包失败：%s", err.Error())
+		b.fail(tr("重新打包失败：%s"), err.Error())
 		return
 	}
 	entry, err := entryFromConfig(cfg, e.IconPath, e.Out, size, time.Now())
 	if err != nil {
-		b.recordOp(opRepack, false, e.name(), e.Out, "入库失败："+err.Error())
-		b.fail("重新打包成功但入库失败：%s", err.Error())
+		b.recordOp(opRepack, false, e.name(), e.Out, trf("入库失败：%s", err.Error()))
+		b.fail(tr("重新打包成功但入库失败：%s"), err.Error())
 		return
 	}
 	entry.LastLaunchAt = e.LastLaunchAt
-	msg := fmt.Sprintf("已重新打包：%s（%.1f MiB）", e.Out, float64(size)/(1<<20))
+	msg := trf("已重新打包：%s（%.1f MiB）", e.Out, float64(size)/(1<<20))
 	if err := b.saveApps(upsertApp(b.apps.Peek(), entry)); err != nil {
-		msg += fmt.Sprintf("（应用库保存失败：%s）", err.Error())
+		msg += trf("（应用库保存失败：%s）", err.Error())
 	}
 	b.highlight.Set(entry.ID)
 	b.statusOK.Set(true)
@@ -319,16 +320,16 @@ func (b *builderState) repackApp(e appEntry) {
 func (b *builderState) launchApp(e appEntry) {
 	if _, err := os.Stat(e.Out); err != nil {
 		b.apps.Set(refreshFileStatus(b.apps.Peek()))
-		b.recordOp(opLaunch, false, e.name(), e.Out, "文件不存在，可重新打包恢复")
-		b.fail("启动失败：文件不存在 %s，可点「重新打包」恢复", e.Out)
+		b.recordOp(opLaunch, false, e.name(), e.Out, tr("文件不存在，可重新打包恢复"))
+		b.fail(tr("启动失败：文件不存在 %s，可点「重新打包」恢复"), e.Out)
 		return
 	}
-	go b.guardAsync("启动应用", func() {
+	go b.guardAsync(tr("启动应用"), func() {
 		err := mygo.Shell.LaunchExecutable(e.Out, mygo.LaunchOptions{})
 		b.updateUI(func() {
 			if err != nil {
 				b.recordOp(opLaunch, false, e.name(), e.Out, err.Error())
-				b.fail("启动失败：%s", err.Error())
+				b.fail(tr("启动失败：%s"), err.Error())
 				return
 			}
 			apps := b.apps.Peek()
@@ -337,7 +338,7 @@ func (b *builderState) launchApp(e appEntry) {
 				_ = b.saveApps(upsertApp(apps, cur))
 			}
 			b.statusOK.Set(true)
-			b.status.Set("已启动：" + e.name())
+			b.status.Set(trf("已启动：%s", e.name()))
 			b.recordOp(opLaunch, true, e.name(), e.Out, "")
 		})
 	})
@@ -353,7 +354,7 @@ func (b *builderState) editApp(e appEntry) {
 		b.fail("%s", err.Error())
 	} else {
 		b.statusOK.Set(true)
-		b.status.Set("正在编辑「" + e.name() + "」，改完点「打包」重新生成")
+		b.status.Set(trf("正在编辑「%s」，改完点「打包」重新生成", e.name()))
 	}
 	b.name.Set(cfg.Name)
 	b.url.Set(cfg.URL)
@@ -390,7 +391,7 @@ func (b *builderState) editApp(e appEntry) {
 		if icon, err := loadIconBytes(cfg.IconPNG); err == nil {
 			if bitmap, err := ui.DecodeBitmapScaled(icon.Thumb, iconThumbSize); err == nil {
 				b.iconPreview.Set(bitmap)
-				b.iconInfo.Set(fmt.Sprintf("原图标 · %d×%d", icon.Width, icon.Height))
+				b.iconInfo.Set(trf("原图标 · %d×%d", icon.Width, icon.Height))
 			}
 		}
 	}
@@ -400,7 +401,7 @@ func (b *builderState) editApp(e appEntry) {
 
 // openAppFolder 打开应用所在文件夹（定位文件；文件缺失开目录）。
 func (b *builderState) openAppFolder(e appEntry) {
-	go b.guardAsync("打开所在文件夹", func() {
+	go b.guardAsync(tr("打开所在文件夹"), func() {
 		var err error
 		if _, serr := os.Stat(e.Out); serr == nil {
 			err = mygo.Shell.RevealItem(e.Out)
@@ -408,7 +409,7 @@ func (b *builderState) openAppFolder(e appEntry) {
 			err = mygo.Shell.OpenPath(filepath.Dir(e.Out))
 		}
 		if err != nil {
-			b.failAsync("打开所在文件夹失败：%s", err.Error())
+			b.failAsync(tr("打开所在文件夹失败：%s"), err.Error())
 		}
 	})
 }
@@ -418,38 +419,38 @@ func (b *builderState) openAppFolder(e appEntry) {
 func (b *builderState) removeAppEntry(e appEntry, deleteFile bool) {
 	if deleteFile {
 		if err := os.Remove(e.Out); err != nil && !os.IsNotExist(err) {
-			b.recordOp(opRemove, false, e.name(), e.Out, "删除文件失败："+err.Error())
-			b.fail("删除文件失败（可能正在运行）：%s", err.Error())
+			b.recordOp(opRemove, false, e.name(), e.Out, trf("删除文件失败：%s", err.Error()))
+			b.fail(tr("删除文件失败（可能正在运行）：%s"), err.Error())
 			return
 		}
 	}
 	apps := removeApp(b.apps.Peek(), e.ID)
-	msg := "已从应用库移除「" + e.name() + "」（文件保留）"
+	msg := trf("已从应用库移除「%s」（文件保留）", e.name())
 	if deleteFile {
-		msg = "已移除并删除文件「" + e.name() + "」"
+		msg = trf("已移除并删除文件「%s」", e.name())
 	}
 	if err := b.saveApps(apps); err != nil {
-		msg += fmt.Sprintf("（应用库保存失败：%s）", err.Error())
+		msg += trf("（应用库保存失败：%s）", err.Error())
 	}
 	if b.highlight.Peek() == e.ID {
 		b.highlight.Set("")
 	}
 	b.statusOK.Set(true)
 	b.status.Set(msg)
-	b.recordOp(opRemove, true, e.name(), e.Out, map[bool]string{true: "含删除文件", false: "仅移除记录"}[deleteFile])
+	b.recordOp(opRemove, true, e.name(), e.Out, map[bool]string{true: tr("含删除文件"), false: tr("仅移除记录")}[deleteFile])
 }
 
 // appMenu 是应用的管理菜单（网格右键/角落 ⋯ 与列表右键共用）：
 // 启动/重新打包/编辑/文件夹/移除/删除文件。
 func (b *builderState) appMenu(e appEntry) func(*ui.Menu) {
 	return func(m *ui.Menu) {
-		m.Item("启动").OnClick(b.guard("启动应用", func() { b.launchApp(e) }))
-		m.Item("重新打包").OnClick(b.guard("重新打包", func() { b.repackApp(e) }))
-		m.Item("编辑配置").OnClick(b.guard("编辑配置", func() { b.editApp(e) }))
-		m.Item("打开所在文件夹").OnClick(b.guard("打开所在文件夹", func() { b.openAppFolder(e) }))
+		m.Item(tr("启动")).OnClick(b.guard(tr("启动应用"), func() { b.launchApp(e) }))
+		m.Item(tr("重新打包")).OnClick(b.guard(tr("重新打包"), func() { b.repackApp(e) }))
+		m.Item(tr("编辑配置")).OnClick(b.guard(tr("编辑配置"), func() { b.editApp(e) }))
+		m.Item(tr("打开所在文件夹")).OnClick(b.guard(tr("打开所在文件夹"), func() { b.openAppFolder(e) }))
 		m.Separator()
-		m.Item("从应用库移除…").OnClick(func() { b.askRemove(e, false) })
-		m.Item("删除文件并移除…").Danger().OnClick(func() { b.askRemove(e, true) })
+		m.Item(tr("从应用库移除…")).OnClick(func() { b.askRemove(e, false) })
+		m.Item(tr("删除文件并移除…")).Danger().OnClick(func() { b.askRemove(e, true) })
 	}
 }
 
@@ -464,18 +465,18 @@ func (b *builderState) askRemove(e appEntry, deleteFile bool) {
 func (b *builderState) setLibView(view string) {
 	b.libView.Set(view)
 	if err := saveLibraryView(prefsPath(), view); err != nil {
-		b.fail("保存视图偏好失败：%s", err.Error())
+		b.fail(tr("保存视图偏好失败：%s"), err.Error())
 	}
 }
 
 func (b *builderState) pickIcon() {
-	go b.guardAsync("选择图标", func() {
+	go b.guardAsync(tr("选择图标"), func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: b.win, Title: "选择图标（PNG/ICO）",
-			Filters: []mygo.FileFilter{{Name: "图标", Extensions: []string{"png", "ico"}}},
+			Parent: b.win, Title: tr("选择图标（PNG/ICO）"),
+			Filters: []mygo.FileFilter{{Name: tr("图标"), Extensions: []string{"png", "ico"}}},
 		})
 		if err != nil {
-			b.failAsync("打开图标选择框失败：%s", err.Error())
+			b.failAsync(tr("打开图标选择框失败：%s"), err.Error())
 			return
 		}
 		if len(paths) == 0 {
@@ -491,14 +492,14 @@ func (b *builderState) pickIcon() {
 		b.updateUI(func() {
 			bitmap, err := ui.DecodeBitmapScaled(icon.Thumb, iconThumbSize)
 			if err != nil {
-				b.fail("图标预览解码失败：%s", err.Error())
+				b.fail(tr("图标预览解码失败：%s"), err.Error())
 				return
 			}
 			b.iconPath.Set(path)
 			b.iconPreview.Set(bitmap)
 			b.iconInfo.Set(fmt.Sprintf("%s · %d×%d", filepath.Base(path), icon.Width, icon.Height))
 			b.statusOK.Set(true)
-			b.status.Set("图标已选择：" + filepath.Base(path))
+			b.status.Set(trf("图标已选择：%s", filepath.Base(path)))
 		})
 	})
 }
@@ -511,14 +512,14 @@ func (b *builderState) clearIcon() {
 }
 
 func (b *builderState) pickOutput() {
-	go b.guardAsync("选择输出路径", func() {
+	go b.guardAsync(tr("选择输出路径"), func() {
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Parent: b.win, Title: "打包输出",
+			Parent: b.win, Title: tr("打包输出"),
 			DefaultPath: b.outPath.Peek(),
-			Filters:     []mygo.FileFilter{{Name: "程序", Extensions: []string{"exe", "*"}}},
+			Filters:     []mygo.FileFilter{{Name: tr("程序"), Extensions: []string{"exe", "*"}}},
 		})
 		if err != nil {
-			b.failAsync("打开保存框失败：%s", err.Error())
+			b.failAsync(tr("打开保存框失败：%s"), err.Error())
 			return
 		}
 		if path != "" {
@@ -530,7 +531,7 @@ func (b *builderState) pickOutput() {
 func runBuilder() {
 	defer func() {
 		if r := recover(); r != nil {
-			appendBuilderLog("构建器", r)
+			appendBuilderLog(tr("构建器"), r)
 			panic(r) // 已留日志，再向上抛，不假装无事
 		}
 	}()
@@ -543,7 +544,7 @@ func runBuilder() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return // 已有实例在运行，命令行已转交它
 	}
-	b.singleState, b.singleOK = "已锁定（双击再次启动唤回本窗口）", diagOK
+	b.singleState, b.singleOK = tr("已锁定（双击再次启动唤回本窗口）"), diagOK
 	mygo.App.WhenReady(func() {
 		// 深浅色跟随系统：初始取系统外观，系统变化时同步。
 		appearance := kit.NewAppearance(mygo.Theme.IsDark(), kit.Neutral)
@@ -552,7 +553,7 @@ func runBuilder() {
 			b.updateUI(func() { appearance.Dark.Set(mygo.Theme.IsDark()) })
 		})
 		win := mygo.NewWindow(kit.WindowOptions(kit.WindowChrome{
-			Title: "PagePack — 网页打包", Width: 1060, Height: 760,
+			Title: tr("PagePack — 网页打包"), Width: 1060, Height: 760,
 			MinWidth: 720, MinHeight: 560, Appearance: appearance,
 			Content: ui.View(func() { b.view(appearance) }),
 		}))
@@ -573,7 +574,7 @@ func runBuilder() {
 				e.PreventDefault()
 				win.Hide()
 				b.statusOK.Set(true)
-				b.status.Set("已最小化到托盘，点托盘图标或再次双击程序唤回")
+				b.status.Set(tr("已最小化到托盘，点托盘图标或再次双击程序唤回"))
 			})
 		}
 	})
@@ -603,20 +604,20 @@ func (b *builderState) showWindow(nav string) {
 // false，调用方不得拦截关窗（关窗即退出）。
 func (b *builderState) setupBuilderTray() bool {
 	menu := mygo.NewMenu([]*mygo.MenuItem{
-		{Label: "打开主界面", Click: func(*mygo.MenuItem, *mygo.Window) { b.showWindow("library") }},
-		{Label: "新建打包", Click: func(*mygo.MenuItem, *mygo.Window) { b.showWindow("new") }},
+		{Label: tr("打开主界面"), Click: func(*mygo.MenuItem, *mygo.Window) { b.showWindow("library") }},
+		{Label: tr("新建打包"), Click: func(*mygo.MenuItem, *mygo.Window) { b.showWindow("new") }},
 		mygo.Separator(),
-		{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
+		{Label: tr("退出"), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 	})
 	tray, err := mygo.NewTray(mygo.TrayOptions{
-		Icon: assets.Logo64PNG, ToolTip: "PagePack — 应用库", Menu: menu,
+		Icon: assets.Logo64PNG, ToolTip: tr("PagePack — 应用库"), Menu: menu,
 	})
 	if err != nil {
-		b.trayState, b.trayOK = "创建失败，关窗将退出："+err.Error(), diagWarn
-		b.status.Set("托盘不可用，关窗将退出：" + err.Error())
+		b.trayState, b.trayOK = trf("创建失败，关窗将退出：%s", err.Error()), diagWarn
+		b.status.Set(trf("托盘不可用，关窗将退出：%s", err.Error()))
 		return false
 	}
-	b.trayState, b.trayOK = "创建成功（关窗最小化到托盘）", diagOK
+	b.trayState, b.trayOK = tr("创建成功（关窗最小化到托盘）"), diagOK
 	b.trayHandle = tray
 	tray.OnClick(func() { b.showWindow("") })
 	return true
@@ -686,17 +687,17 @@ func (b *builderState) pageTitle() string {
 	switch b.nav.Get() {
 	case "new":
 		if b.editingID.Get() != "" {
-			return "编辑配置"
+			return tr("编辑配置")
 		}
-		return "新建打包"
+		return tr("新建打包")
 	case "ops":
-		return "操作记录"
+		return tr("操作记录")
 	case "diag":
-		return "一键自检"
+		return tr("一键自检")
 	case "about":
-		return "关于"
+		return tr("关于")
 	default:
-		return "应用库"
+		return tr("应用库")
 	}
 }
 
@@ -723,18 +724,18 @@ func (b *builderState) view(appearance *kit.Appearance) {
 			TitleBar: kit.TitleBarOptions{
 				MinHeight: 38,
 				Leading: func() {
-					kit.SidebarToggle(b.collapsed, "切换侧边栏", kit.Override{})
+					kit.SidebarToggle(b.collapsed, tr("切换侧边栏"), kit.Override{})
 					ui.Row().BaseStyle(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Text(func() string { return b.pageTitle() }).
 							BaseStyle(s.FontSize(13.5), s.FontWeight(kit.TypeScale.HeadingWeight), s.SingleLine(true)).
 							Style(s.TextColor(func() s.Color { return tokens().Foreground }))
 						ui.Show(func() bool { return b.nav.Get() == "library" }, func() {
-							ui.Text("打包应用的管理平台与总入口").
+							ui.Text(tr("打包应用的管理平台与总入口")).
 								BaseStyle(s.FontSize(11.5), s.NoWrap(true)).
 								Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
 						})
 						ui.Show(func() bool { return b.nav.Get() == "new" }, func() {
-							ui.Text("把网页打包成独立桌面程序").
+							ui.Text(tr("把网页打包成独立桌面程序")).
 								BaseStyle(s.FontSize(11.5), s.NoWrap(true)).
 								Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
 						})
@@ -742,7 +743,7 @@ func (b *builderState) view(appearance *kit.Appearance) {
 				},
 				Trailing: func() {
 					ui.Show(func() bool { return b.nav.Get() == "library" }, func() {
-						kit.Button("新建打包", kit.ButtonOptions{
+						kit.Button(tr("新建打包"), kit.ButtonOptions{
 							Variant: kit.Primary, Size: kit.Small,
 							Override: kit.Override{
 								Leading: func() { ui.Icon(lucide.Plus()).BaseStyle(s.Size(13)).AccessHidden(true) },
@@ -751,22 +752,22 @@ func (b *builderState) view(appearance *kit.Appearance) {
 						}).OnClick(func() { b.editingID.Set(""); b.nav.Set("new") })
 					})
 					ui.Show(func() bool { return b.nav.Get() == "new" }, func() {
-						kit.Button("打包", kit.ButtonOptions{
+						kit.Button(tr("打包"), kit.ButtonOptions{
 							Variant: kit.Primary, Size: kit.Small,
 							Override: kit.Override{
 								Leading: func() { ui.Icon(lucide.PackageOpen()).BaseStyle(s.Size(13)).AccessHidden(true) },
 								Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(9)},
 							},
-						}).OnClick(b.guard("打包", b.pack))
+						}).OnClick(b.guard(tr("打包"), b.pack))
 					})
 				},
 			},
 			Sidebar: func() {
-				kit.SidebarWith(b.nav, "PagePack 导航", kit.SidebarOptions{
+				kit.SidebarWith(b.nav, tr("PagePack 导航"), kit.SidebarOptions{
 					Borderless: true, FadeEdges: true,
 					Style: []s.Attr{s.Width(s.Fill), s.Grow(1), s.MinHeight(0)},
 				}, func(sidebar *kit.SidebarItems) {
-					sidebar.Item("library", "应用库", kit.SidebarItemOptions{
+					sidebar.Item("library", tr("应用库"), kit.SidebarItemOptions{
 						Icon: lucide.LayoutGrid(),
 						Trailing: func() {
 							ui.Show(func() bool { return len(b.apps.Get()) > 0 }, func() {
@@ -776,12 +777,12 @@ func (b *builderState) view(appearance *kit.Appearance) {
 							})
 						},
 					})
-					sidebar.Item("new", "新建打包", kit.SidebarItemOptions{Icon: lucide.Plus()})
-					sidebar.Item("ops", "操作记录", kit.SidebarItemOptions{Icon: lucide.ScrollText()})
-					ui.Text("工具").BaseStyle(s.FontSize(11), s.FontWeight(kit.TypeScale.LabelWeight), s.Padding(10, 10, 4, 10)).
+					sidebar.Item("new", tr("新建打包"), kit.SidebarItemOptions{Icon: lucide.Plus()})
+					sidebar.Item("ops", tr("操作记录"), kit.SidebarItemOptions{Icon: lucide.ScrollText()})
+					ui.Text(tr("工具")).BaseStyle(s.FontSize(11), s.FontWeight(kit.TypeScale.LabelWeight), s.Padding(10, 10, 4, 10)).
 						Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
-					sidebar.Item("diag", "一键自检", kit.SidebarItemOptions{Icon: lucide.Stethoscope()})
-					sidebar.Item("about", "关于", kit.SidebarItemOptions{Icon: lucide.Info()})
+					sidebar.Item("diag", tr("一键自检"), kit.SidebarItemOptions{Icon: lucide.Stethoscope()})
+					sidebar.Item("about", tr("关于"), kit.SidebarItemOptions{Icon: lucide.Info()})
 				})
 			},
 			Content: func() {
@@ -792,12 +793,12 @@ func (b *builderState) view(appearance *kit.Appearance) {
 				ui.Show(func() bool { return b.nav.Get() == "about" }, func() { b.aboutPage() })
 			},
 			StatusBar: func() {
-				kit.StatusBar("状态", func() {
+				kit.StatusBar(tr("状态"), func() {
 					ui.Text(func() string {
 						if msg := b.status.Get(); msg != "" {
 							return msg
 						}
-						return "就绪"
+						return tr("就绪")
 					}).BaseStyle(s.FontSize(11.5), s.SingleLine(true), s.MinWidth(0))
 				})
 			},
@@ -808,36 +809,36 @@ func (b *builderState) view(appearance *kit.Appearance) {
 // newPage 是新建打包页：浅灰底 + 白卡片分组，底部状态提示保留。
 func (b *builderState) newPage() {
 	kit.ScrollArea(kit.ScrollAreaOptions{
-		Label: "新建打包表单", FadeEdges: true, FadeColor: s.Palette.Background,
+		Label: tr("新建打包表单"), FadeEdges: true, FadeColor: s.Palette.Background,
 		Style: []s.Attr{s.Grow(1), s.Width(s.Fill), s.MinHeight(0)},
 	}, func() {
 		ui.Column().Style(s.Padding(12), s.Gap(12), s.Width(s.Fill)).Children(func() {
 			ui.Row().Style(s.Wrap(true), s.Gap(12), s.Align(s.Start)).Children(func() {
 				column(func() {
-					card("应用信息", "", func() {
+					card(tr("应用信息"), "", func() {
 						ui.Column().Style(s.Gap(12)).Children(func() {
-							field("应用名", "", func() {
+							field(tr("应用名"), "", func() {
 								kit.TextInput(b.name, kit.InputOptions{Placeholder: "Muse"})
 							})
-							field("起始 URL", "", func() {
+							field(tr("起始 URL"), "", func() {
 								kit.TextInput(b.url, kit.InputOptions{Placeholder: "https://muse.ai"})
 							})
 							ui.Row().Style(s.Gap(12)).Children(func() {
-								field("窗口宽", "", func() {
+								field(tr("窗口宽"), "", func() {
 									kit.NumberInput(b.width, kit.NumberOptions{Min: 320, Max: 7680, Step: 10})
 								})
-								field("窗口高", "", func() {
+								field(tr("窗口高"), "", func() {
 									kit.NumberInput(b.height, kit.NumberOptions{Min: 240, Max: 4320, Step: 10})
 								})
 							})
-							field("图标（可选，PNG/ICO）",
-								"用于窗口与托盘图标，不填则用 PagePack Logo；exe 文件图标固定为 PagePack Logo",
+							field(tr("图标（可选，PNG/ICO）"),
+								tr("用于窗口与托盘图标，不填则用 PagePack Logo；exe 文件图标固定为 PagePack Logo"),
 								func() {
 									ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 										ui.Column().Style(s.Grow(1)).Children(func() {
-											kit.TextInput(b.iconPath, kit.InputOptions{Placeholder: "不填则用 PagePack Logo"})
+											kit.TextInput(b.iconPath, kit.InputOptions{Placeholder: tr("不填则用 PagePack Logo")})
 										})
-										kit.Button("选择…", kit.ButtonOptions{Variant: kit.Secondary, Size: kit.Small}).OnClick(b.guard("选择图标", b.pickIcon))
+										kit.Button(tr("选择…"), kit.ButtonOptions{Variant: kit.Secondary, Size: kit.Small}).OnClick(b.guard(tr("选择图标"), b.pickIcon))
 									})
 									ui.Show(func() bool { return b.iconPreview.Get() != nil }, func() {
 										ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -849,12 +850,12 @@ func (b *builderState) newPage() {
 											}).BaseStyle(s.Size(40), s.Radius(8)).AccessHidden(true)
 											ui.Text(func() string { return b.iconInfo.Get() }).
 												BaseStyle(s.FontSize(11.5), s.SingleLine(true))
-											kit.Button("清除", kit.ButtonOptions{Variant: kit.Ghost, Size: kit.Small}).OnClick(b.guard("清除图标", b.clearIcon))
+											kit.Button(tr("清除"), kit.ButtonOptions{Variant: kit.Ghost, Size: kit.Small}).OnClick(b.guard(tr("清除图标"), b.clearIcon))
 										})
 									})
 								})
 							field("UserAgent",
-								"默认标准 Edge UA（嵌入式 UA 可能被站点白屏拦截）",
+								tr("默认标准 Edge UA（嵌入式 UA 可能被站点白屏拦截）"),
 								func() {
 									kit.TextInput(b.userAgent, kit.InputOptions{})
 								})
@@ -862,10 +863,10 @@ func (b *builderState) newPage() {
 					})
 				})
 				column(func() {
-					card("网络代理", "代理密码在应用库中以机器密钥加密保存，但会明文写进生成的程序，请勿把带凭据的产物分享给他人", func() {
+					card(tr("网络代理"), tr("代理密码在应用库中以机器密钥加密保存，但会明文写进生成的程序，请勿把带凭据的产物分享给他人"), func() {
 						ui.Column().Style(s.Gap(12)).Children(func() {
 							ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-								for i, label := range []string{"直连", "HTTP", "SOCKS5"} {
+								for i, label := range []string{tr("直连"), "HTTP", "SOCKS5"} {
 									kind := i
 									pillOption(label,
 										func() bool { return b.proxyKind.Get() == kind },
@@ -875,62 +876,62 @@ func (b *builderState) newPage() {
 							ui.Show(func() bool { return b.proxyKind.Get() != 0 }, func() {
 								ui.Column().Style(s.Gap(12)).Children(func() {
 									ui.Row().Style(s.Gap(12)).Children(func() {
-										field("代理主机", "", func() {
+										field(tr("代理主机"), "", func() {
 											kit.TextInput(b.proxyHost, kit.InputOptions{Placeholder: "127.0.0.1"})
 										})
-										field("端口", "", func() {
+										field(tr("端口"), "", func() {
 											kit.TextInput(b.proxyPort, kit.InputOptions{Placeholder: "7890"})
 										})
 									})
 									ui.Row().Style(s.Gap(12)).Children(func() {
-										field("用户名（可选）", "", func() {
+										field(tr("用户名（可选）"), "", func() {
 											kit.TextInput(b.proxyUser, kit.InputOptions{})
 										})
-										field("密码（可选）", "", func() {
+										field(tr("密码（可选）"), "", func() {
 											kit.PasswordInput(b.proxyPass, kit.PasswordOptions{})
 										})
 									})
 									ui.Show(func() bool { return b.proxyKind.Get() == 2 }, func() {
-										kit.Alert("SOCKS5 认证限制", kit.NoticeOptions{
-											Description: "WebView2/Chromium 不支持 SOCKS5 用户名密码认证；带认证的 SOCKS5 请先经本地工具（如 Clash 本地端口）转发为无认证。HTTP 代理认证可直接填。",
+										kit.Alert(tr("SOCKS5 认证限制"), kit.NoticeOptions{
+											Description: tr("WebView2/Chromium 不支持 SOCKS5 用户名密码认证；带认证的 SOCKS5 请先经本地工具（如 Clash 本地端口）转发为无认证。HTTP 代理认证可直接填。"),
 										})
 									})
 								})
 							})
 						})
 					})
-					card("选项", "", func() {
+					card(tr("选项"), "", func() {
 						ui.Column().Style(s.Gap(10)).Children(func() {
-							switchRow(b.showBar, "显示地址栏", "应用内保留地址输入与导航")
+							switchRow(b.showBar, tr("显示地址栏"), tr("应用内保留地址输入与导航"))
 							kit.Separator()
-							switchRow(b.tray, "托盘图标", "关窗最小化到托盘")
+							switchRow(b.tray, tr("托盘图标"), tr("关窗最小化到托盘"))
 							kit.Separator()
-							switchRow(b.single, "单实例运行", "重复启动唤醒已有窗口")
+							switchRow(b.single, tr("单实例运行"), tr("重复启动唤醒已有窗口"))
 							kit.Separator()
 							switchRow(b.multi, tr("多账号标签"), tr("每个标签一个独立账号，登录态互不影响；关闭标签保留数据"))
 						})
 					})
 				})
 			})
-			card("输出", "", func() {
+			card(tr("输出"), "", func() {
 				ui.Row().Style(s.Gap(10), s.Align(s.End)).Children(func() {
-					field("输出路径", "", func() {
+					field(tr("输出路径"), "", func() {
 						kit.TextInput(b.outPath, kit.InputOptions{})
 					})
-					kit.Button("选择…", kit.ButtonOptions{Variant: kit.Secondary, Size: kit.Small}).OnClick(b.guard("选择输出路径", b.pickOutput))
-					kit.Button("打包", kit.ButtonOptions{
+					kit.Button(tr("选择…"), kit.ButtonOptions{Variant: kit.Secondary, Size: kit.Small}).OnClick(b.guard(tr("选择输出路径"), b.pickOutput))
+					kit.Button(tr("打包"), kit.ButtonOptions{
 						Variant: kit.Primary, Size: kit.Small,
 						Override: kit.Override{
 							Leading: func() { ui.Icon(lucide.PackageOpen()).BaseStyle(s.Size(13)).AccessHidden(true) },
 							Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(9)},
 						},
-					}).OnClick(b.guard("打包", b.pack))
+					}).OnClick(b.guard(tr("打包"), b.pack))
 				})
 			})
 			ui.Show(func() bool { return b.status.Get() != "" }, func() {
-				title := "打包失败"
+				title := tr("打包失败")
 				if b.statusOK.Peek() {
-					title = "完成"
+					title = tr("完成")
 				}
 				kit.Alert(title, kit.NoticeOptions{Description: b.status.Peek()})
 			})
@@ -945,36 +946,36 @@ func (b *builderState) newPage() {
 func (b *builderState) libraryPage() {
 	tokens := kit.CurrentTokens()
 	kit.ScrollArea(kit.ScrollAreaOptions{
-		Label: "应用库", FadeEdges: true, FadeColor: s.Palette.Background,
+		Label: tr("应用库"), FadeEdges: true, FadeColor: s.Palette.Background,
 		Style: []s.Attr{s.Grow(1), s.Width(s.Fill), s.MinHeight(0)},
 	}, func() {
 		ui.Column().Style(s.Padding(12), s.Gap(12), s.Width(s.Fill)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Grow(1)).Children(func() {
-					kit.SearchInput(b.search, kit.InputOptions{Placeholder: "搜索应用名 / URL / 路径"})
+					kit.SearchInput(b.search, kit.InputOptions{Placeholder: tr("搜索应用名 / URL / 路径")})
 				})
 				ui.Row().Style(s.Gap(6)).Children(func() {
-					pillOption("网格", func() bool { return b.libView.Get() != "list" },
+					pillOption(tr("网格"), func() bool { return b.libView.Get() != "list" },
 						func() { b.setLibView("grid") })
-					pillOption("列表", func() bool { return b.libView.Get() == "list" },
+					pillOption(tr("列表"), func() bool { return b.libView.Get() == "list" },
 						func() { b.setLibView("list") })
 				})
-				kit.Button("刷新状态", kit.ButtonOptions{
+				kit.Button(tr("刷新状态"), kit.ButtonOptions{
 					Variant: kit.Secondary, Size: kit.Small,
 					Override: kit.Override{
 						Leading: func() { ui.Icon(lucide.RefreshCw()).BaseStyle(s.Size(13)).AccessHidden(true) },
 						Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
 					},
-				}).OnClick(b.guard("刷新状态", func() {
+				}).OnClick(b.guard(tr("刷新状态"), func() {
 					b.apps.Set(refreshFileStatus(b.apps.Peek()))
 					b.statusOK.Set(true)
-					b.status.Set("应用库状态已刷新")
+					b.status.Set(tr("应用库状态已刷新"))
 				}))
 			})
 			ui.Show(func() bool { return len(b.apps.Get()) == 0 }, func() {
 				card("", "", func() {
-					kit.EmptyState("应用库还是空的", kit.NoticeOptions{
-						Description: "点右上角「新建打包」把第一个网页打包成程序，打包成功后会自动进入应用库，之后可从这里启动、重新打包和编辑。",
+					kit.EmptyState(tr("应用库还是空的"), kit.NoticeOptions{
+						Description: tr("点右上角「新建打包」把第一个网页打包成程序，打包成功后会自动进入应用库，之后可从这里启动、重新打包和编辑。"),
 					})
 				})
 			})
@@ -982,8 +983,8 @@ func (b *builderState) libraryPage() {
 				return len(b.apps.Get()) > 0 && len(filterApps(b.apps.Get(), b.search.Get())) == 0
 			}, func() {
 				card("", "", func() {
-					kit.EmptyState("没有匹配的应用", kit.NoticeOptions{
-						Description: "换个关键词试试（应用名、URL、输出路径、代理）。",
+					kit.EmptyState(tr("没有匹配的应用"), kit.NoticeOptions{
+						Description: tr("换个关键词试试（应用名、URL、输出路径、代理）。"),
 					})
 				})
 			})
@@ -1009,27 +1010,27 @@ func (b *builderState) libraryPage() {
 			// 菜单触发的移除/删除确认（网格右键/角落菜单）。
 			ui.Show(func() bool { return !b.confirmDelete.Get() }, func() {
 				kit.AlertDialog(b.confirmOpen,
-					func() string { return "从应用库移除「" + b.pendingRemove.name() + "」？" },
+					func() string { return trf("从应用库移除「%s」？", b.pendingRemove.name()) },
 					func() string {
-						return "只移除应用库记录，产物文件保留在 " + b.pendingRemove.Out + "。"
+						return trf("只移除应用库记录，产物文件保留在 %s。", b.pendingRemove.Out)
 					},
-					ui.AlertButton{Label: "取消"},
-					ui.AlertButton{Label: "移除记录", OnClick: b.guard("移除应用", func() {
+					ui.AlertButton{Label: tr("取消")},
+					ui.AlertButton{Label: tr("移除记录"), OnClick: b.guard(tr("移除应用"), func() {
 						b.removeAppEntry(b.pendingRemove, false)
 					})})
 			})
 			ui.Show(func() bool { return b.confirmDelete.Get() }, func() {
 				kit.AlertDialog(b.confirmOpen,
-					func() string { return "删除「" + b.pendingRemove.name() + "」并移除记录？" },
+					func() string { return trf("删除「%s」并移除记录？", b.pendingRemove.name()) },
 					func() string {
-						return "将删除产物文件 " + b.pendingRemove.Out + "，此操作不可撤销。正在运行的应用会删除失败。"
+						return trf("将删除产物文件 %s，此操作不可撤销。正在运行的应用会删除失败。", b.pendingRemove.Out)
 					},
-					ui.AlertButton{Label: "取消"},
-					ui.AlertButton{Label: "删除文件", Destructive: true, OnClick: b.guard("删除应用文件", func() {
+					ui.AlertButton{Label: tr("取消")},
+					ui.AlertButton{Label: tr("删除文件"), Destructive: true, OnClick: b.guard(tr("删除应用文件"), func() {
 						b.removeAppEntry(b.pendingRemove, true)
 					})})
 			})
-			ui.Text("应用库保存在构建器同目录 history.json（代理密码以机器密钥加密，换机器需编辑重填）；操作记录在 operations.json。打包产物内的代理密码仍为明文，带凭据的产物不要分享。").
+			ui.Text(tr("应用库保存在构建器同目录 history.json（代理密码以机器密钥加密，换机器需编辑重填）；操作记录在 operations.json。打包产物内的代理密码仍为明文，带凭据的产物不要分享。")).
 				BaseStyle(s.FontSize(11.5)).
 				Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
 		})
@@ -1066,9 +1067,9 @@ func (b *builderState) appTile(e appEntry, tokens func() kit.Tokens) {
 	tile.Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 			if !e.FileExists {
-				kit.BadgeWith("文件缺失", kit.BadgeOptions{Pill: true, Tone: kit.BadgeDanger})
+				kit.BadgeWith(tr("文件缺失"), kit.BadgeOptions{Pill: true, Tone: kit.BadgeDanger})
 			} else if e.Legacy {
-				kit.BadgeWith("旧版", kit.BadgeOptions{Pill: true, Tone: kit.BadgeAmber})
+				kit.BadgeWith(tr("旧版"), kit.BadgeOptions{Pill: true, Tone: kit.BadgeAmber})
 			}
 			ui.Spacer()
 			kit.DropdownMenu("", b.appMenu(e), kit.DropdownOptions{
@@ -1084,10 +1085,10 @@ func (b *builderState) appTile(e appEntry, tokens func() kit.Tokens) {
 				},
 			})
 		})
-		ui.ButtonBase().Label("启动 "+e.name()).
+		ui.ButtonBase().Label(trf("启动 %s", e.name())).
 			BaseStyle(s.Direction(s.Vertical), s.Align(s.Center), s.Gap(8),
 				s.Padding(4, 2), s.Radius(12), s.Width(s.Fill), s.Cursor(s.CursorPointer)).
-			OnClick(b.guard("启动应用", func() { b.launchApp(e) })).
+			OnClick(b.guard(tr("启动应用"), func() { b.launchApp(e) })).
 			Children(func() {
 				ui.Image(appIconBitmap(e, 128)).BaseStyle(s.Size(64), s.Radius(14)).AccessHidden(true)
 				ui.Text(e.name()).BaseStyle(s.FontSize(13), s.FontWeight(kit.TypeScale.LabelWeight),
@@ -1095,7 +1096,7 @@ func (b *builderState) appTile(e appEntry, tokens func() kit.Tokens) {
 					Style(s.TextColor(func() s.Color { return tokens().Foreground }))
 				sub := e.proxySummary()
 				if !e.FileExists {
-					sub = "右键重新打包恢复"
+					sub = tr("右键重新打包恢复")
 				}
 				ui.Text(sub).BaseStyle(s.FontSize(11), s.SingleLine(true), s.MaxWidth(128)).
 					Style(s.TextColor(func() s.Color {
@@ -1134,12 +1135,12 @@ func (b *builderState) appCard(e appEntry, tokens func() kit.Tokens) {
 						Style(s.TextColor(func() s.Color { return tokens().Foreground }))
 					kit.BadgeWith(e.proxySummary(), kit.BadgeOptions{Pill: true})
 					if e.Legacy {
-						kit.BadgeWith("旧版记录", kit.BadgeOptions{Pill: true, Tone: kit.BadgeAmber})
+						kit.BadgeWith(tr("旧版记录"), kit.BadgeOptions{Pill: true, Tone: kit.BadgeAmber})
 					}
 					if !e.FileExists {
-						kit.BadgeWith("文件缺失，可重新打包恢复", kit.BadgeOptions{Pill: true, Tone: kit.BadgeDanger})
+						kit.BadgeWith(tr("文件缺失，可重新打包恢复"), kit.BadgeOptions{Pill: true, Tone: kit.BadgeDanger})
 					} else if e.SizeChanged {
-						kit.BadgeWith("大小已变化", kit.BadgeOptions{Pill: true, Tone: kit.BadgeAmber})
+						kit.BadgeWith(tr("大小已变化"), kit.BadgeOptions{Pill: true, Tone: kit.BadgeAmber})
 					}
 				})
 				ui.Text(e.Config.URL).BaseStyle(s.FontSize(11.5), s.SingleLine(true)).
@@ -1148,13 +1149,13 @@ func (b *builderState) appCard(e appEntry, tokens func() kit.Tokens) {
 				if e.FileExists {
 					meta += " · " + formatSize(e.FileSize)
 				} else if e.Size > 0 {
-					meta += " · 打包时 " + formatSize(e.Size)
+					meta += trf(" · 打包时 %s", formatSize(e.Size))
 				}
 				if !e.PackedAt.IsZero() {
-					meta += " · 打包于 " + e.PackedAt.Format("2006-01-02 15:04")
+					meta += trf(" · 打包于 %s", e.PackedAt.Format("2006-01-02 15:04"))
 				}
 				if !e.LastLaunchAt.IsZero() {
-					meta += " · 上次启动 " + e.LastLaunchAt.Format("01-02 15:04")
+					meta += trf(" · 上次启动 %s", e.LastLaunchAt.Format("01-02 15:04"))
 				}
 				ui.Text(meta).BaseStyle(s.FontSize(11.5), s.SingleLine(true)).
 					Style(s.TextColor(func() s.Color {
@@ -1166,55 +1167,55 @@ func (b *builderState) appCard(e appEntry, tokens func() kit.Tokens) {
 			})
 		})
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-			kit.Button("启动", kit.ButtonOptions{
+			kit.Button(tr("启动"), kit.ButtonOptions{
 				Variant: kit.Primary, Size: kit.Small,
 				Override: kit.Override{
 					Leading: func() { ui.Icon(lucide.Play()).BaseStyle(s.Size(12)).AccessHidden(true) },
 					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
 				},
-			}).OnClick(b.guard("启动应用", func() { b.launchApp(e) }))
-			kit.Button("重新打包", kit.ButtonOptions{
+			}).OnClick(b.guard(tr("启动应用"), func() { b.launchApp(e) }))
+			kit.Button(tr("重新打包"), kit.ButtonOptions{
 				Variant: kit.Secondary, Size: kit.Small,
 				Override: kit.Override{
 					Leading: func() { ui.Icon(lucide.RefreshCw()).BaseStyle(s.Size(12)).AccessHidden(true) },
 					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
 				},
-			}).OnClick(b.guard("重新打包", func() { b.repackApp(e) }))
-			kit.Button("编辑配置", kit.ButtonOptions{
+			}).OnClick(b.guard(tr("重新打包"), func() { b.repackApp(e) }))
+			kit.Button(tr("编辑配置"), kit.ButtonOptions{
 				Variant: kit.Secondary, Size: kit.Small,
 				Override: kit.Override{
 					Leading: func() { ui.Icon(lucide.SquarePen()).BaseStyle(s.Size(12)).AccessHidden(true) },
 					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
 				},
-			}).OnClick(b.guard("编辑配置", func() { b.editApp(e) }))
-			kit.Button("打开所在文件夹", kit.ButtonOptions{
+			}).OnClick(b.guard(tr("编辑配置"), func() { b.editApp(e) }))
+			kit.Button(tr("打开所在文件夹"), kit.ButtonOptions{
 				Variant: kit.Ghost, Size: kit.Small,
 				Override: kit.Override{
 					Leading: func() { ui.Icon(lucide.FolderOpen()).BaseStyle(s.Size(12)).AccessHidden(true) },
 					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
 				},
-			}).OnClick(b.guard("打开所在文件夹", func() { b.openAppFolder(e) }))
+			}).OnClick(b.guard(tr("打开所在文件夹"), func() { b.openAppFolder(e) }))
 			ui.Spacer()
-			kit.ConfirmFlow("移除", kit.ConfirmOptions{
-				Title:   "从应用库移除「" + e.name() + "」？",
-				Message: "只移除应用库记录，产物文件保留在 " + e.Out + "。",
-				Confirm: "移除记录", Cancel: "取消",
+			kit.ConfirmFlow(tr("移除"), kit.ConfirmOptions{
+				Title:   trf("从应用库移除「%s」？", e.name()),
+				Message: trf("只移除应用库记录，产物文件保留在 %s。", e.Out),
+				Confirm: tr("移除记录"), Cancel: tr("取消"),
 				Trigger: kit.ButtonOptions{
 					Variant: kit.Ghost, Size: kit.Small,
 					Override: kit.Override{Style: []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)}},
 				},
-			}, b.guard("移除应用", func() { b.removeAppEntry(e, false) }))
-			kit.ConfirmFlow("删除文件", kit.ConfirmOptions{
-				Title:       "删除「" + e.name() + "」并移除记录？",
-				Message:     "将删除产物文件 " + e.Out + "，此操作不可撤销。正在运行的应用会删除失败。",
-				Confirm:     "删除文件",
-				Cancel:      "取消",
+			}, b.guard(tr("移除应用"), func() { b.removeAppEntry(e, false) }))
+			kit.ConfirmFlow(tr("删除文件"), kit.ConfirmOptions{
+				Title:       trf("删除「%s」并移除记录？", e.name()),
+				Message:     trf("将删除产物文件 %s，此操作不可撤销。正在运行的应用会删除失败。", e.Out),
+				Confirm:     tr("删除文件"),
+				Cancel:      tr("取消"),
 				Destructive: true,
 				Trigger: kit.ButtonOptions{
 					Variant: kit.Ghost, Size: kit.Small,
 					Override: kit.Override{Style: []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)}},
 				},
-			}, b.guard("删除应用文件", func() { b.removeAppEntry(e, true) }))
+			}, b.guard(tr("删除应用文件"), func() { b.removeAppEntry(e, true) }))
 		})
 	})
 	kit.ContextMenu(cardEl, b.appMenu(e))
@@ -1225,40 +1226,40 @@ func (b *builderState) appCard(e appEntry, tokens func() kit.Tokens) {
 func (b *builderState) opsPage() {
 	tokens := kit.CurrentTokens()
 	kit.ScrollArea(kit.ScrollAreaOptions{
-		Label: "操作记录", FadeEdges: true, FadeColor: s.Palette.Background,
+		Label: tr("操作记录"), FadeEdges: true, FadeColor: s.Palette.Background,
 		Style: []s.Attr{s.Grow(1), s.Width(s.Fill), s.MinHeight(0)},
 	}, func() {
 		ui.Column().Style(s.Padding(12), s.Gap(12), s.Width(s.Fill)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
 				ui.Text(func() string {
-					return fmt.Sprintf("共 %d 条（最多保留 %d 条）", len(b.ops.Get()), opsMax)
+					return trf("共 %d 条（最多保留 %d 条）", len(b.ops.Get()), opsMax)
 				}).BaseStyle(s.FontSize(11.5)).
 					Style(s.TextColor(func() s.Color { return tokens().TextSecondary }))
 				ui.Spacer()
 				ui.Show(func() bool { return len(b.ops.Get()) > 0 }, func() {
-					kit.ConfirmFlow("清空记录", kit.ConfirmOptions{
-						Title:   "清空全部操作记录？",
-						Message: "只清空操作日志，不影响应用库和已打包的应用。",
-						Confirm: "清空", Cancel: "取消", Destructive: true,
+					kit.ConfirmFlow(tr("清空记录"), kit.ConfirmOptions{
+						Title:   tr("清空全部操作记录？"),
+						Message: tr("只清空操作日志，不影响应用库和已打包的应用。"),
+						Confirm: tr("清空"), Cancel: tr("取消"), Destructive: true,
 						Trigger: kit.ButtonOptions{
 							Variant: kit.Ghost, Size: kit.Small,
 							Override: kit.Override{Style: []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)}},
 						},
-					}, b.guard("清空操作记录", func() {
+					}, b.guard(tr("清空操作记录"), func() {
 						if err := clearOps(operationsPath()); err != nil {
-							b.fail("清空操作记录失败：%s", err.Error())
+							b.fail(tr("清空操作记录失败：%s"), err.Error())
 							return
 						}
 						b.ops.Set([]opEntry{})
 						b.statusOK.Set(true)
-						b.status.Set("操作记录已清空")
+						b.status.Set(tr("操作记录已清空"))
 					}))
 				})
 			})
 			ui.Show(func() bool { return len(b.ops.Get()) == 0 }, func() {
 				card("", "", func() {
-					kit.EmptyState("还没有操作记录", kit.NoticeOptions{
-						Description: "打包、重新打包、启动、编辑和移除操作都会记录在这里，失败也会标明原因。",
+					kit.EmptyState(tr("还没有操作记录"), kit.NoticeOptions{
+						Description: tr("打包、重新打包、启动、编辑和移除操作都会记录在这里，失败也会标明原因。"),
 					})
 				})
 			})
@@ -1270,7 +1271,7 @@ func (b *builderState) opsPage() {
 						if o.OK {
 							kit.BadgeWith(o.Kind.label(), kit.BadgeOptions{Pill: true, Tone: kit.BadgeGreen})
 						} else {
-							kit.BadgeWith(o.Kind.label()+"失败", kit.BadgeOptions{Pill: true, Tone: kit.BadgeDanger})
+							kit.BadgeWith(trf("%s失败", o.Kind.label()), kit.BadgeOptions{Pill: true, Tone: kit.BadgeDanger})
 						}
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 							title := o.Name
@@ -1305,42 +1306,42 @@ func (b *builderState) opsPage() {
 func (b *builderState) aboutPage() {
 	tokens := kit.CurrentTokens()
 	kit.ScrollArea(kit.ScrollAreaOptions{
-		Label: "关于 PagePack", FadeEdges: true, FadeColor: s.Palette.Background,
+		Label: tr("关于 PagePack"), FadeEdges: true, FadeColor: s.Palette.Background,
 		Style: []s.Attr{s.Grow(1), s.Width(s.Fill), s.MinHeight(0)},
 	}, func() {
 		ui.Column().Style(s.Padding(12), s.Gap(12), s.Width(s.Fill), s.MaxWidth(720)).Children(func() {
-			card("PagePack", "把网页打包成独立桌面程序", func() {
+			card("PagePack", tr("把网页打包成独立桌面程序"), func() {
 				ui.Column().Style(s.Gap(8)).Children(func() {
 					ui.Image(logoBitmap).BaseStyle(s.Size(64), s.Radius(14)).AccessHidden(true)
 					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Text("版本").BaseStyle(s.FontSize(12.5)).
+						ui.Text(tr("版本")).BaseStyle(s.FontSize(12.5)).
 							Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
 						kit.BadgeWith(builderVersion, kit.BadgeOptions{Pill: true})
 					})
-					kit.Button("打开一键自检面板", kit.ButtonOptions{
+					kit.Button(tr("打开一键自检面板"), kit.ButtonOptions{
 						Variant: kit.Secondary, Size: kit.Small,
 						Override: kit.Override{
 							Leading: func() { ui.Icon(lucide.Stethoscope()).BaseStyle(s.Size(13)).AccessHidden(true) },
 							Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
 						},
-					}).OnClick(b.guard("打开自检面板", func() { b.refreshDiag(); b.nav.Set("diag") }))
-					ui.Text("技术栈：Go + egoist/mygo + Cyenoch/mygoui（uiarc 组件）。界面参考 mygoui 的 Kanban Board 屏。").
+					}).OnClick(b.guard(tr("打开自检面板"), func() { b.refreshDiag(); b.nav.Set("diag") }))
+					ui.Text(tr("技术栈：Go + egoist/mygo + Cyenoch/mygoui（uiarc 组件）。界面参考 mygoui 的 Kanban Board 屏。")).
 						BaseStyle(s.FontSize(12.5))
-					ui.Text("原理：单二进制双模式。无内嵌配置时是构建器；打包 = 复制自身二进制 + 尾部追加配置块，生成的程序读尾部配置以应用模式运行（WebView 打开配置的 URL）。").
+					ui.Text(tr("原理：单二进制双模式。无内嵌配置时是构建器；打包 = 复制自身二进制 + 尾部追加配置块，生成的程序读尾部配置以应用模式运行（WebView 打开配置的 URL）。")).
 						BaseStyle(s.FontSize(12.5))
-					ui.Text("应用库：构建器同时是打包应用的管理平台与总入口。打包成功自动入库（同目录 history.json，旧版打包记录自动迁移），启动器网格点击图标直接启动，管理操作在右键/角落菜单，可切换列表视图、搜索；文件缺失会标红并可重新打包恢复。打包/重打/启动/编辑/移除及失败都记入操作记录（operations.json）。构建器本身有托盘图标，关窗最小化到托盘，单实例双击唤回。").
+					ui.Text(tr("应用库：构建器同时是打包应用的管理平台与总入口。打包成功自动入库（同目录 history.json，旧版打包记录自动迁移），启动器网格点击图标直接启动，管理操作在右键/角落菜单，可切换列表视图、搜索；文件缺失会标红并可重新打包恢复。打包/重打/启动/编辑/移除及失败都记入操作记录（operations.json）。构建器本身有托盘图标，关窗最小化到托盘，单实例双击唤回。")).
 						BaseStyle(s.FontSize(12.5))
 				})
 			})
-			card("限制", "", func() {
+			card(tr("限制"), "", func() {
 				ui.Column().Style(s.Gap(8)).Children(func() {
 					for _, line := range []string{
-						"exe 文件图标固定为 PagePack Logo（构建时 PE 资源）；自定义图标只用于窗口与托盘。",
-						"Chromium/WebView2 不支持 SOCKS5 用户名密码认证；带认证的 SOCKS5 先经本地工具转发为无认证。",
-						"macOS 上 WKWebView 不读代理环境变量，走系统代理。",
-						"生成的程序未签名，Windows SmartScreen / macOS Gatekeeper 首次运行需手动放行。",
-						"代理密码在应用库中以机器密钥加密存储（换机器/改主机名后需编辑重填），但明文写进生成程序的尾部配置，带凭据的产物不要分享给他人。",
-						"Windows 需 WebView2 Runtime（Win10/11 一般自带）。",
+						tr("exe 文件图标固定为 PagePack Logo（构建时 PE 资源）；自定义图标只用于窗口与托盘。"),
+						tr("Chromium/WebView2 不支持 SOCKS5 用户名密码认证；带认证的 SOCKS5 先经本地工具转发为无认证。"),
+						tr("macOS 上 WKWebView 不读代理环境变量，走系统代理。"),
+						tr("生成的程序未签名，Windows SmartScreen / macOS Gatekeeper 首次运行需手动放行。"),
+						tr("代理密码在应用库中以机器密钥加密存储（换机器/改主机名后需编辑重填），但明文写进生成程序的尾部配置，带凭据的产物不要分享给他人。"),
+						tr("Windows 需 WebView2 Runtime（Win10/11 一般自带）。"),
 					} {
 						ui.Text("· " + line).BaseStyle(s.FontSize(12.5))
 					}
