@@ -269,26 +269,32 @@ func (st *appState) registerDownloads(page *mygo.Page) {
 		id := fmt.Sprintf("%d-%s", now.UnixNano(), sanitizeDownloadName(e.SuggestedName))
 		path, err := downloadPath(e.SuggestedName)
 		if err != nil {
-			e.PreventDefault()
-			st.downloads.Set(addDownload(st.downloads.Peek(), downloadRecord{
+			e.PreventDefault() // 同步决定，必须在回调里完成
+			rec := downloadRecord{
 				ID: id, Name: sanitizeDownloadName(e.SuggestedName), URL: e.URL,
 				Status: downloadFailed, Via: via, Err: "无法确定保存路径：" + err.Error(),
 				StartedAt: now, FinishedAt: now,
-			}))
-			st.persistDownloads()
+			}
+			st.updateUI(func() {
+				st.downloads.Set(addDownload(st.downloads.Peek(), rec))
+				st.persistDownloads()
+				st.showDownloads()
+			})
 			st.setStatus("下载取消：无法确定保存路径（" + err.Error() + "）")
-			st.showDownloads()
 			return
 		}
-		e.Path = path
-		st.downloads.Set(addDownload(st.downloads.Peek(), downloadRecord{
+		e.Path = path // 同步赋值，信号更新经 dispatcher
+		rec := downloadRecord{
 			ID: id, Name: filepath.Base(path), URL: e.URL, Path: path,
 			Status: downloadRunning, Via: via, StartedAt: now,
-		}))
-		st.persistDownloads()
+		}
+		st.updateUI(func() {
+			st.downloads.Set(addDownload(st.downloads.Peek(), rec))
+			st.persistDownloads()
+			// 下载开始自动弹出浮窗：文件名、保存完整路径、进度一眼可见。
+			st.showDownloads()
+		})
 		st.setStatus("正在下载（" + via + "）：" + filepath.Base(path) + " → " + path)
-		// 下载开始自动弹出浮窗：文件名、保存完整路径、进度一眼可见。
-		st.showDownloads()
 		// beta.14 的 ControlDownload 提供进度（主线程回调）；
 		// 百分比变化才更新记录，避免高频重渲染。
 		lastPercent := -2
@@ -301,11 +307,13 @@ func (st *appState) registerDownloads(page *mygo.Page) {
 				return
 			}
 			lastPercent = percent
-			if out, ok := updateDownload(st.downloads.Peek(), id, func(r *downloadRecord) {
-				r.Received, r.Total = received, total
-			}); ok {
-				st.downloads.Set(out)
-			}
+			st.updateUI(func() {
+				if out, ok := updateDownload(st.downloads.Peek(), id, func(r *downloadRecord) {
+					r.Received, r.Total = received, total
+				}); ok {
+					st.downloads.Set(out)
+				}
+			})
 			if percent >= 0 {
 				st.setStatus("正在下载（" + via + "）：" + filepath.Base(path) +
 					"（" + strconv.Itoa(percent) + "%）→ " + path)
@@ -321,10 +329,12 @@ func (st *appState) registerDownloads(page *mygo.Page) {
 		}
 		// 代理失败明示经哪条代理、不自动直连重试，不静默降级。
 		failErr := downloadFailure(d.Err, st.cfg.Proxy, d.URL)
-		if out, ok := finishDownload(st.downloads.Peek(), d.Path, d.URL, failErr, size, time.Now()); ok {
-			st.downloads.Set(out)
-			st.persistDownloads()
-		}
+		st.updateUI(func() {
+			if out, ok := finishDownload(st.downloads.Peek(), d.Path, d.URL, failErr, size, time.Now()); ok {
+				st.downloads.Set(out)
+				st.persistDownloads()
+			}
+		})
 		if failErr != nil {
 			st.setStatus("下载失败：" + failErr.Error() + "（" + d.URL + "）")
 			return

@@ -31,9 +31,10 @@ func sessionName(cfg AppConfig) string {
 }
 
 type appState struct {
-	cfg AppConfig
-	win *mygo.Window
-	wv  *mygo.WebView
+	cfg  AppConfig
+	disp *uiDispatcher // 跨线程 UI 更新统一入口（见 dispatcher.go）
+	win  *mygo.Window
+	wv   *mygo.WebView
 	// ready 必须用信号：beta.14 的保留模式视图只运行一次，
 	// WebView 在窗口创建后才建好，普通字段 if 判断永远停在
 	// 创建前的 nil 分支（打包应用白屏根因）。
@@ -65,9 +66,11 @@ func (st *appState) logLine(msg string) {
 	fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.RFC3339), msg)
 }
 
+// setStatus 可从任意回调线程调用：日志立即写，信号经
+// dispatcher 切回主线程（WebView/下载/托盘事件不保证主线程）。
 func (st *appState) setStatus(msg string) {
-	st.status.Set(msg)
 	st.logLine(msg)
+	st.updateUI(func() { st.status.Set(msg) })
 }
 
 // appendAppLog 把 panic 与堆栈追加到 pagepack-app.log（不含凭据）。
@@ -139,17 +142,19 @@ func runApp(cfg AppConfig) {
 	if records == nil {
 		records = []downloadRecord{} // 空列表也要有空状态，不给信号喂 nil
 	}
-	st := &appState{cfg: cfg, ready: ui.NewSignal(false),
+	st := &appState{cfg: cfg, disp: newUIDispatcher(), ready: ui.NewSignal(false),
 		address:   ui.NewSignal(cfg.URL),
 		downloads: ui.NewSignalFunc(records, nil),
 		status:    ui.NewSignal("正在加载 " + cfg.URL + "｜代理：" + cfg.Proxy.summary())}
 	if cfg.SingleInstance {
 		// 第二次启动时唤醒已有窗口（可能缩在托盘里）。
 		mygo.App.OnSecondInstance(func([]string, string) {
-			if st.win != nil {
-				st.win.Show()
-				st.win.Focus()
-			}
+			st.updateUI(func() {
+				if st.win != nil {
+					st.win.Show()
+					st.win.Focus()
+				}
+			})
 		})
 		if !mygo.App.RequestSingleInstanceLock() {
 			return // 已有实例在运行，命令行已转交它
@@ -161,7 +166,9 @@ func runApp(cfg AppConfig) {
 		// 深浅色跟随系统（与构建器一致）。
 		appearance := kit.NewAppearance(mygo.Theme.IsDark(), kit.Neutral)
 		st.appearance = appearance
-		mygo.Theme.OnUpdated(func() { appearance.Dark.Set(mygo.Theme.IsDark()) })
+		mygo.Theme.OnUpdated(func() {
+			st.updateUI(func() { appearance.Dark.Set(mygo.Theme.IsDark()) })
+		})
 		win := mygo.NewWindow(kit.WindowOptions(kit.WindowChrome{
 			Title: cfg.Name, Width: cfg.Width, Height: cfg.Height,
 			MinWidth: 480, MinHeight: 360, Appearance: appearance,
@@ -192,6 +199,7 @@ func runApp(cfg AppConfig) {
 		}
 	})
 	_ = mygo.App.Run()
+	st.disp.close()
 }
 
 // shouldHideOnClose：普通关窗隐藏到托盘；应用退出时绝不拦截，
@@ -203,15 +211,19 @@ func shouldHideOnClose(quitting bool) bool { return !quitting }
 func (st *appState) setupTray(icon []byte) bool {
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "打开 " + st.cfg.Name, Click: func(*mygo.MenuItem, *mygo.Window) {
-			if st.win != nil {
-				st.win.Show()
-				st.win.Focus()
-			}
+			st.updateUI(func() {
+				if st.win != nil {
+					st.win.Show()
+					st.win.Focus()
+				}
+			})
 		}},
 		{Label: "刷新", Click: func(*mygo.MenuItem, *mygo.Window) {
-			if st.wv != nil {
-				st.wv.Page().Reload()
-			}
+			st.updateUI(func() {
+				if st.wv != nil {
+					st.wv.Page().Reload()
+				}
+			})
 		}},
 		mygo.Separator(),
 		{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
@@ -224,10 +236,12 @@ func (st *appState) setupTray(icon []byte) bool {
 		return false
 	}
 	tray.OnClick(func() {
-		if st.win != nil {
-			st.win.Show()
-			st.win.Focus()
-		}
+		st.updateUI(func() {
+			if st.win != nil {
+				st.win.Show()
+				st.win.Focus()
+			}
+		})
 	})
 	return true
 }
@@ -269,7 +283,9 @@ func (st *appState) setupWebView(win *mygo.Window) {
 	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		st.setStatus("正在加载 " + e.URL + "｜代理：" + st.cfg.Proxy.summary())
 	})
-	page.OnDidNavigate(func(u string) { st.address.Set(u) })
+	page.OnDidNavigate(func(u string) {
+		st.updateUI(func() { st.address.Set(u) })
+	})
 	page.OnDidFinishLoad(func() {
 		st.setStatus("已加载｜代理：" + st.cfg.Proxy.summary())
 	})
@@ -360,6 +376,8 @@ func (st *appState) setupPageHandlers(page *mygo.Page) {
 // view 是打包应用界面，沿用构建器的看板风格：浅灰底、白卡片、
 // 细边框、胶囊按钮、克制排版。地址栏关闭时只留极简顶栏。
 func (st *appState) view(appearance *kit.Appearance) {
+	// 注册窗口 Context：挂载前排队的跨线程回调在此重放。
+	st.disp.registerContext("app", ui.Current())
 	tokens := kit.CurrentTokens()
 	host := st.cfg.URL
 	if u, err := url.Parse(st.cfg.URL); err == nil && u.Host != "" {

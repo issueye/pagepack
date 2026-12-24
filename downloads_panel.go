@@ -302,12 +302,9 @@ func (st *appState) revealPath(path string) {
 	}()
 }
 
-// updateUI 把信号写入切回主线程（同构建器：goroutine 直接
-// Set 信号会与渲染竞态）。
+// updateUI 把信号写入切回主线程：统一经 dispatcher 投递到
+// 应用窗口（视图挂载前排队重放）。goroutine/外部回调里直接
+// Set 信号会与渲染竞态，禁止绕过这里。
 func (st *appState) updateUI(fn func()) {
-	if st.win != nil {
-		st.win.Update(fn)
-		return
-	}
-	fn()
+	st.disp.post("app", fn)
 }

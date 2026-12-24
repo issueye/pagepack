@@ -29,7 +29,8 @@ var logoBitmap, _ = ui.DecodeBitmap(assets.Logo128PNG)
 // 圆角、胶囊单选、细边框、克制排版。复用 kit.Scaffold /
 // SidebarWith / TitleBar 与 gallery 的 screenAppScaffold 布局方式。
 type builderState struct {
-	win *mygo.Window
+	win  *mygo.Window
+	disp *uiDispatcher // 跨线程 UI 更新统一入口（见 dispatcher.go）
 
 	nav        *ui.Signal[string] // library / new / ops / about
 	collapsed  *ui.Signal[bool]
@@ -73,7 +74,8 @@ type builderState struct {
 func newBuilderState() *builderState {
 	home, _ := os.UserHomeDir()
 	return &builderState{
-		nav: ui.NewSignal("library"), collapsed: ui.NewSignal(false),
+		disp: newUIDispatcher(),
+		nav:  ui.NewSignal("library"), collapsed: ui.NewSignal(false),
 		apps:      ui.NewSignalFunc(refreshFileStatus(loadLibrary(libraryPath())), nil),
 		ops:       ui.NewSignalFunc(loadOps(operationsPath()), nil),
 		search:    ui.NewSignal(""),
@@ -142,15 +144,11 @@ func (b *builderState) fail(format string, args ...any) {
 	b.status.Set(fmt.Sprintf(format, args...))
 }
 
-// updateUI 把信号写入切回主线程。beta.14 保留模式下 ui 的一切
-// 都在主线程跑（ui/doc.go），goroutine 里直接 Set 信号会与
-// 渲染竞态甚至崩掉进程——文件对话框回调必须经 Window.Update。
+// updateUI 把信号写入切回主线程：统一经 dispatcher 投递到
+// 构建器窗口（视图挂载前排队重放）。goroutine/外部回调里
+// 直接 Set 信号会与渲染竞态甚至崩进程，禁止绕过这里。
 func (b *builderState) updateUI(fn func()) {
-	if b.win != nil {
-		b.win.Update(fn)
-		return
-	}
-	fn()
+	b.disp.post("builder", fn)
 }
 
 func (b *builderState) failAsync(format string, args ...any) {
@@ -536,7 +534,7 @@ func runBuilder() {
 		// 深浅色跟随系统：初始取系统外观，系统变化时同步。
 		appearance := kit.NewAppearance(mygo.Theme.IsDark(), kit.Neutral)
 		mygo.Theme.OnUpdated(func() {
-			appearance.Dark.Set(mygo.Theme.IsDark())
+			b.updateUI(func() { appearance.Dark.Set(mygo.Theme.IsDark()) })
 		})
 		win := mygo.NewWindow(kit.WindowOptions(kit.WindowChrome{
 			Title: "PagePack — 网页打包", Width: 1060, Height: 760,
@@ -563,23 +561,25 @@ func runBuilder() {
 		}
 	})
 	_ = mygo.App.Run()
+	b.disp.close()
 }
 
 // showWindow 唤回构建器窗口并可选切到指定页（托盘/单实例用）。
 func (b *builderState) showWindow(nav string) {
-	if nav != "" {
-		b.updateUI(func() {
+	// 托盘/单实例回调线程不保证是主线程，整体经 dispatcher。
+	b.updateUI(func() {
+		if nav != "" {
 			if nav == "new" {
 				b.editingID.Set("")
 			}
 			b.nav.Set(nav)
 			b.apps.Set(refreshFileStatus(b.apps.Peek()))
-		})
-	}
-	if b.win != nil {
-		b.win.Show()
-		b.win.Focus()
-	}
+		}
+		if b.win != nil {
+			b.win.Show()
+			b.win.Focus()
+		}
+	})
 }
 
 // setupBuilderTray 创建构建器托盘，成功返回 true；失败返回
@@ -680,6 +680,8 @@ func (b *builderState) pageTitle() string {
 }
 
 func (b *builderState) view(appearance *kit.Appearance) {
+	// 注册窗口 Context：挂载前排队的跨线程回调在此重放。
+	b.disp.registerContext("builder", ui.Current())
 	tokens := kit.CurrentTokens()
 	kit.KitProvider(appearance, func() {
 		kit.Scaffold(kit.ScaffoldOptions{
