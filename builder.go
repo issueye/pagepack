@@ -18,7 +18,7 @@ import (
 )
 
 // builderVersion 是构建器版本（关于页展示）。
-const builderVersion = "0.2.0"
+const builderVersion = "0.3.0"
 
 // logoBitmap 是侧栏品牌与关于页的 Logo 位图（PNG 而非 SVG：
 // 避免部分平台 SVG 渲染成黑块；白底圆角在深色模式下也可见）。
@@ -31,9 +31,21 @@ var logoBitmap, _ = ui.DecodeBitmap(assets.Logo128PNG)
 type builderState struct {
 	win *mygo.Window
 
-	nav       *ui.Signal[string] // new / history / about
-	collapsed *ui.Signal[bool]
-	history   *ui.Signal[[]historyEntry]
+	nav        *ui.Signal[string] // library / new / ops / about
+	collapsed  *ui.Signal[bool]
+	apps       *ui.Signal[[]appEntry]
+	ops        *ui.Signal[[]opEntry]
+	search     *ui.Signal[string]
+	highlight  *ui.Signal[string] // 应用库里刚打包/重打的高亮条目 ID
+	editingID  *ui.Signal[string] // 正在编辑的应用库条目 ID（空=新建）
+	storedIcon []byte             // 编辑时原配置的图标（未重新选择文件时沿用）
+	libView    *ui.Signal[string] // 应用库视图 grid（启动器网格）/ list
+	trayHandle *mygo.Tray
+
+	// 菜单触发的移除/删除确认（右键/角落菜单没有按钮触发器）。
+	confirmOpen   *ui.Signal[bool]
+	confirmDelete *ui.Signal[bool]
+	pendingRemove appEntry
 
 	name        *ui.Signal[string]
 	url         *ui.Signal[string]
@@ -61,9 +73,15 @@ type builderState struct {
 func newBuilderState() *builderState {
 	home, _ := os.UserHomeDir()
 	return &builderState{
-		nav: ui.NewSignal("new"), collapsed: ui.NewSignal(false),
-		history: ui.NewSignalFunc(loadHistory(historyPath()), nil),
-		name:    ui.NewSignal("Muse"), url: ui.NewSignal("https://muse.ai"),
+		nav: ui.NewSignal("library"), collapsed: ui.NewSignal(false),
+		apps:      ui.NewSignalFunc(refreshFileStatus(loadLibrary(libraryPath())), nil),
+		ops:       ui.NewSignalFunc(loadOps(operationsPath()), nil),
+		search:    ui.NewSignal(""),
+		highlight: ui.NewSignal(""), editingID: ui.NewSignal(""),
+		libView:       ui.NewSignal(loadLibraryView(prefsPath())),
+		confirmOpen:   ui.NewSignal(false),
+		confirmDelete: ui.NewSignal(false),
+		name:          ui.NewSignal("Muse"), url: ui.NewSignal("https://muse.ai"),
 		width: ui.NewSignal(1180.0), height: ui.NewSignal(800.0),
 		userAgent: ui.NewSignal(edgeUA), iconPath: ui.NewSignal(""),
 		iconPreview: ui.NewSignal[*ui.Bitmap](nil), iconInfo: ui.NewSignal(""),
@@ -109,6 +127,8 @@ func (b *builderState) config() (AppConfig, error) {
 			return cfg, err
 		}
 		cfg.IconPNG = icon.PNG
+	} else if len(b.storedIcon) > 0 {
+		cfg.IconPNG = b.storedIcon
 	}
 	cfg.defaults()
 	if u, err := normalizeURL(cfg.URL); err == nil {
@@ -184,6 +204,25 @@ func (b *builderState) guardAsync(name string, fn func()) {
 	fn()
 }
 
+// recordOp 记一条操作记录（打包/重打/启动/编辑/移除/失败）。
+// 落盘失败只提示，不影响操作本身。
+func (b *builderState) recordOp(kind opKind, ok bool, name, out, detail string) {
+	ops, err := appendOp(operationsPath(), b.ops.Peek(), opEntry{
+		Time: time.Now(), Kind: kind, OK: ok, Name: name, Out: out, Detail: detail,
+	})
+	b.ops.Set(ops)
+	if err != nil {
+		b.status.Set(b.status.Peek() + fmt.Sprintf("（操作记录保存失败：%s）", err.Error()))
+	}
+}
+
+// saveApps 落盘应用库并刷新文件状态信号。
+func (b *builderState) saveApps(apps []appEntry) error {
+	err := saveLibrary(libraryPath(), apps)
+	b.apps.Set(refreshFileStatus(apps))
+	return err
+}
+
 func (b *builderState) pack() {
 	cfg, err := b.config()
 	if err != nil {
@@ -195,23 +234,227 @@ func (b *builderState) pack() {
 		b.fail("输出路径不能为空")
 		return
 	}
+	editing := b.editingID.Peek()
+	kind := opPack
+	if editing != "" {
+		kind = opEdit
+	}
 	size, err := packApp(cfg, out)
 	if err != nil {
+		b.recordOp(kind, false, cfg.Name, out, err.Error())
 		b.fail("打包失败：%s", err.Error())
 		return
 	}
-	entries, herr := appendHistory(historyPath(), historyEntry{
-		Time: time.Now(), Name: cfg.Name, URL: cfg.URL,
-		Out: out, Size: size, Proxy: cfg.Proxy.summary(),
-	})
-	b.history.Set(entries)
-	msg := fmt.Sprintf("打包成功：%s（%.1f MiB）。双击即可运行；未签名，首次运行需在 SmartScreen 里放行。",
+	entry, err := entryFromConfig(cfg, strings.TrimSpace(b.iconPath.Peek()), out, size, time.Now())
+	if err != nil {
+		b.recordOp(kind, false, cfg.Name, out, "入库失败："+err.Error())
+		b.fail("打包成功但入库失败：%s", err.Error())
+		return
+	}
+	apps := b.apps.Peek()
+	if editing != "" && editing != entry.ID {
+		apps = removeApp(apps, editing) // 编辑时改了输出路径：旧条目随之迁移
+	}
+	// 保留上次启动时间。
+	if old, ok := findApp(apps, entry.ID); ok {
+		entry.LastLaunchAt = old.LastLaunchAt
+	}
+	apps = upsertApp(apps, entry)
+	msg := fmt.Sprintf("打包成功：%s（%.1f MiB），已加入应用库。未签名，首次运行需在 SmartScreen 里放行。",
 		out, float64(size)/(1<<20))
-	if herr != nil {
-		msg += fmt.Sprintf("（记录历史失败：%s）", herr.Error())
+	if err := b.saveApps(apps); err != nil {
+		msg += fmt.Sprintf("（应用库保存失败：%s）", err.Error())
+	}
+	b.editingID.Set("")
+	b.highlight.Set(entry.ID)
+	b.statusOK.Set(true)
+	b.status.Set(msg)
+	b.recordOp(kind, true, cfg.Name, out, fmt.Sprintf("%.1f MiB · %s", float64(size)/(1<<20), cfg.Proxy.summary()))
+	b.nav.Set("library")
+}
+
+// repackApp 用应用库里的原配置一键重新打包覆盖输出。
+// 文件被占用时 packApp 给可读错误并记失败操作。
+func (b *builderState) repackApp(e appEntry) {
+	cfg, err := e.fullConfig()
+	if err != nil {
+		b.recordOp(opRepack, false, e.name(), e.Out, err.Error())
+		b.fail("重新打包失败：%s", err.Error())
+		return
+	}
+	size, err := packApp(cfg, e.Out)
+	if err != nil {
+		b.recordOp(opRepack, false, e.name(), e.Out, err.Error())
+		b.fail("重新打包失败：%s", err.Error())
+		return
+	}
+	entry, err := entryFromConfig(cfg, e.IconPath, e.Out, size, time.Now())
+	if err != nil {
+		b.recordOp(opRepack, false, e.name(), e.Out, "入库失败："+err.Error())
+		b.fail("重新打包成功但入库失败：%s", err.Error())
+		return
+	}
+	entry.LastLaunchAt = e.LastLaunchAt
+	msg := fmt.Sprintf("已重新打包：%s（%.1f MiB）", e.Out, float64(size)/(1<<20))
+	if err := b.saveApps(upsertApp(b.apps.Peek(), entry)); err != nil {
+		msg += fmt.Sprintf("（应用库保存失败：%s）", err.Error())
+	}
+	b.highlight.Set(entry.ID)
+	b.statusOK.Set(true)
+	b.status.Set(msg)
+	b.recordOp(opRepack, true, e.name(), e.Out, fmt.Sprintf("%.1f MiB", float64(size)/(1<<20)))
+}
+
+// launchApp 从应用库启动打包应用（总入口）。
+func (b *builderState) launchApp(e appEntry) {
+	if _, err := os.Stat(e.Out); err != nil {
+		b.apps.Set(refreshFileStatus(b.apps.Peek()))
+		b.recordOp(opLaunch, false, e.name(), e.Out, "文件不存在，可重新打包恢复")
+		b.fail("启动失败：文件不存在 %s，可点「重新打包」恢复", e.Out)
+		return
+	}
+	go b.guardAsync("启动应用", func() {
+		err := mygo.Shell.LaunchExecutable(e.Out, mygo.LaunchOptions{})
+		b.updateUI(func() {
+			if err != nil {
+				b.recordOp(opLaunch, false, e.name(), e.Out, err.Error())
+				b.fail("启动失败：%s", err.Error())
+				return
+			}
+			apps := b.apps.Peek()
+			if cur, ok := findApp(apps, e.ID); ok {
+				cur.LastLaunchAt = time.Now()
+				_ = b.saveApps(upsertApp(apps, cur))
+			}
+			b.statusOK.Set(true)
+			b.status.Set("已启动：" + e.name())
+			b.recordOp(opLaunch, true, e.name(), e.Out, "")
+		})
+	})
+}
+
+// editApp 把应用库条目配置回填表单，改完点「打包」即重打入库。
+func (b *builderState) editApp(e appEntry) {
+	cfg, err := e.fullConfig()
+	if err != nil {
+		// Legacy 且产物读不到：用已有信息回填，代理留空待补。
+		cfg = e.Config
+		cfg.defaults()
+		b.fail("%s", err.Error())
+	} else {
+		b.statusOK.Set(true)
+		b.status.Set("正在编辑「" + e.name() + "」，改完点「打包」重新生成")
+	}
+	b.name.Set(cfg.Name)
+	b.url.Set(cfg.URL)
+	b.width.Set(float64(cfg.Width))
+	b.height.Set(float64(cfg.Height))
+	b.userAgent.Set(cfg.UserAgent)
+	b.outPath.Set(e.Out)
+	switch cfg.Proxy.Type {
+	case ProxyHTTP:
+		b.proxyKind.Set(1)
+	case ProxySOCKS5:
+		b.proxyKind.Set(2)
+	default:
+		b.proxyKind.Set(0)
+	}
+	if cfg.Proxy.Enabled() {
+		b.proxyHost.Set(cfg.Proxy.Host)
+		b.proxyPort.Set(strconv.Itoa(cfg.Proxy.Port))
+		b.proxyUser.Set(cfg.Proxy.Username)
+		b.proxyPass.Set(cfg.Proxy.Password)
+	} else {
+		b.proxyUser.Set("")
+		b.proxyPass.Set("")
+	}
+	b.showBar.Set(cfg.ShowAddressBar)
+	b.tray.Set(cfg.Tray)
+	b.single.Set(cfg.SingleInstance)
+	b.iconPath.Set(e.IconPath)
+	b.storedIcon = cfg.IconPNG
+	b.iconPreview.Set(nil)
+	b.iconInfo.Set("")
+	if len(cfg.IconPNG) > 0 {
+		if icon, err := loadIconBytes(cfg.IconPNG); err == nil {
+			if bitmap, err := ui.DecodeBitmapScaled(icon.Thumb, iconThumbSize); err == nil {
+				b.iconPreview.Set(bitmap)
+				b.iconInfo.Set(fmt.Sprintf("原图标 · %d×%d", icon.Width, icon.Height))
+			}
+		}
+	}
+	b.editingID.Set(e.ID)
+	b.nav.Set("new")
+}
+
+// openAppFolder 打开应用所在文件夹（定位文件；文件缺失开目录）。
+func (b *builderState) openAppFolder(e appEntry) {
+	go b.guardAsync("打开所在文件夹", func() {
+		var err error
+		if _, serr := os.Stat(e.Out); serr == nil {
+			err = mygo.Shell.RevealItem(e.Out)
+		} else {
+			err = mygo.Shell.OpenPath(filepath.Dir(e.Out))
+		}
+		if err != nil {
+			b.failAsync("打开所在文件夹失败：%s", err.Error())
+		}
+	})
+}
+
+// removeAppEntry 从应用库移除；deleteFile 时连产物文件一起删
+// （调用前已二次确认）。文件删不掉时保留条目并明示。
+func (b *builderState) removeAppEntry(e appEntry, deleteFile bool) {
+	if deleteFile {
+		if err := os.Remove(e.Out); err != nil && !os.IsNotExist(err) {
+			b.recordOp(opRemove, false, e.name(), e.Out, "删除文件失败："+err.Error())
+			b.fail("删除文件失败（可能正在运行）：%s", err.Error())
+			return
+		}
+	}
+	apps := removeApp(b.apps.Peek(), e.ID)
+	msg := "已从应用库移除「" + e.name() + "」（文件保留）"
+	if deleteFile {
+		msg = "已移除并删除文件「" + e.name() + "」"
+	}
+	if err := b.saveApps(apps); err != nil {
+		msg += fmt.Sprintf("（应用库保存失败：%s）", err.Error())
+	}
+	if b.highlight.Peek() == e.ID {
+		b.highlight.Set("")
 	}
 	b.statusOK.Set(true)
 	b.status.Set(msg)
+	b.recordOp(opRemove, true, e.name(), e.Out, map[bool]string{true: "含删除文件", false: "仅移除记录"}[deleteFile])
+}
+
+// appMenu 是应用的管理菜单（网格右键/角落 ⋯ 与列表右键共用）：
+// 启动/重新打包/编辑/文件夹/移除/删除文件。
+func (b *builderState) appMenu(e appEntry) func(*ui.Menu) {
+	return func(m *ui.Menu) {
+		m.Item("启动").OnClick(b.guard("启动应用", func() { b.launchApp(e) }))
+		m.Item("重新打包").OnClick(b.guard("重新打包", func() { b.repackApp(e) }))
+		m.Item("编辑配置").OnClick(b.guard("编辑配置", func() { b.editApp(e) }))
+		m.Item("打开所在文件夹").OnClick(b.guard("打开所在文件夹", func() { b.openAppFolder(e) }))
+		m.Separator()
+		m.Item("从应用库移除…").OnClick(func() { b.askRemove(e, false) })
+		m.Item("删除文件并移除…").Danger().OnClick(func() { b.askRemove(e, true) })
+	}
+}
+
+// askRemove 打开移除/删除确认弹窗（菜单触发，无按钮触发器）。
+func (b *builderState) askRemove(e appEntry, deleteFile bool) {
+	b.pendingRemove = e
+	b.confirmDelete.Set(deleteFile)
+	b.confirmOpen.Set(true)
+}
+
+// setLibView 切换应用库网格/列表并持久化偏好。
+func (b *builderState) setLibView(view string) {
+	b.libView.Set(view)
+	if err := saveLibraryView(prefsPath(), view); err != nil {
+		b.fail("保存视图偏好失败：%s", err.Error())
+	}
 }
 
 func (b *builderState) pickIcon() {
@@ -253,6 +496,7 @@ func (b *builderState) clearIcon() {
 	b.iconPath.Set("")
 	b.iconPreview.Set(nil)
 	b.iconInfo.Set("")
+	b.storedIcon = nil
 }
 
 func (b *builderState) pickOutput() {
@@ -280,6 +524,14 @@ func runBuilder() {
 		}
 	}()
 	b := newBuilderState()
+	// 构建器单实例：双击再次启动唤回已有窗口（可能缩在托盘里），
+	// 不开第二个管理平台。锁按应用名 PagePack，与打包应用的
+	// 名称+URL 哈希锁不冲突。
+	mygo.App.SetName("PagePack")
+	mygo.App.OnSecondInstance(func([]string, string) { b.showWindow("") })
+	if !mygo.App.RequestSingleInstanceLock() {
+		return // 已有实例在运行，命令行已转交它
+	}
 	mygo.App.WhenReady(func() {
 		// 深浅色跟随系统：初始取系统外观，系统变化时同步。
 		appearance := kit.NewAppearance(mygo.Theme.IsDark(), kit.Neutral)
@@ -294,8 +546,61 @@ func runBuilder() {
 		b.win = win
 		_ = win.SetIcon(assets.Logo256PNG)
 		_ = mygo.App.Dock.SetIcon(assets.LogoPNG)
+		// 构建器托盘：只有托盘创建成功才拦截关窗最小化；
+		// 托盘失败关窗即退出，不困住窗口（同打包应用经验）。
+		if b.setupBuilderTray() {
+			win.OnClose(func(e *mygo.CloseEvent) {
+				// 退出时 Quitting=true，绝不拦截，否则托盘
+				// 「退出」会被取消、进程退不掉。
+				if !shouldHideOnClose(e.Quitting) {
+					return
+				}
+				e.PreventDefault()
+				win.Hide()
+				b.statusOK.Set(true)
+				b.status.Set("已最小化到托盘，点托盘图标或再次双击程序唤回")
+			})
+		}
 	})
 	_ = mygo.App.Run()
+}
+
+// showWindow 唤回构建器窗口并可选切到指定页（托盘/单实例用）。
+func (b *builderState) showWindow(nav string) {
+	if nav != "" {
+		b.updateUI(func() {
+			if nav == "new" {
+				b.editingID.Set("")
+			}
+			b.nav.Set(nav)
+			b.apps.Set(refreshFileStatus(b.apps.Peek()))
+		})
+	}
+	if b.win != nil {
+		b.win.Show()
+		b.win.Focus()
+	}
+}
+
+// setupBuilderTray 创建构建器托盘，成功返回 true；失败返回
+// false，调用方不得拦截关窗（关窗即退出）。
+func (b *builderState) setupBuilderTray() bool {
+	menu := mygo.NewMenu([]*mygo.MenuItem{
+		{Label: "打开主界面", Click: func(*mygo.MenuItem, *mygo.Window) { b.showWindow("library") }},
+		{Label: "新建打包", Click: func(*mygo.MenuItem, *mygo.Window) { b.showWindow("new") }},
+		mygo.Separator(),
+		{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
+	})
+	tray, err := mygo.NewTray(mygo.TrayOptions{
+		Icon: assets.Logo64PNG, ToolTip: "PagePack — 应用库", Menu: menu,
+	})
+	if err != nil {
+		b.status.Set("托盘不可用，关窗将退出：" + err.Error())
+		return false
+	}
+	b.trayHandle = tray
+	tray.OnClick(func() { b.showWindow("") })
+	return true
 }
 
 // field 是填满栏宽的表单字段（标签+控件+说明）。
@@ -360,12 +665,17 @@ func switchRow(on *ui.Signal[bool], title, desc string) {
 
 func (b *builderState) pageTitle() string {
 	switch b.nav.Get() {
-	case "history":
-		return "打包记录"
+	case "new":
+		if b.editingID.Get() != "" {
+			return "编辑配置"
+		}
+		return "新建打包"
+	case "ops":
+		return "操作记录"
 	case "about":
 		return "关于"
 	default:
-		return "新建打包"
+		return "应用库"
 	}
 }
 
@@ -395,6 +705,11 @@ func (b *builderState) view(appearance *kit.Appearance) {
 						ui.Text(func() string { return b.pageTitle() }).
 							BaseStyle(s.FontSize(13.5), s.FontWeight(kit.TypeScale.HeadingWeight), s.SingleLine(true)).
 							Style(s.TextColor(func() s.Color { return tokens().Foreground }))
+						ui.Show(func() bool { return b.nav.Get() == "library" }, func() {
+							ui.Text("打包应用的管理平台与总入口").
+								BaseStyle(s.FontSize(11.5), s.NoWrap(true)).
+								Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
+						})
 						ui.Show(func() bool { return b.nav.Get() == "new" }, func() {
 							ui.Text("把网页打包成独立桌面程序").
 								BaseStyle(s.FontSize(11.5), s.NoWrap(true)).
@@ -403,6 +718,15 @@ func (b *builderState) view(appearance *kit.Appearance) {
 					})
 				},
 				Trailing: func() {
+					ui.Show(func() bool { return b.nav.Get() == "library" }, func() {
+						kit.Button("新建打包", kit.ButtonOptions{
+							Variant: kit.Primary, Size: kit.Small,
+							Override: kit.Override{
+								Leading: func() { ui.Icon(lucide.Plus()).BaseStyle(s.Size(13)).AccessHidden(true) },
+								Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(9)},
+							},
+						}).OnClick(func() { b.editingID.Set(""); b.nav.Set("new") })
+					})
 					ui.Show(func() bool { return b.nav.Get() == "new" }, func() {
 						kit.Button("打包", kit.ButtonOptions{
 							Variant: kit.Primary, Size: kit.Small,
@@ -419,25 +743,27 @@ func (b *builderState) view(appearance *kit.Appearance) {
 					Borderless: true, FadeEdges: true,
 					Style: []s.Attr{s.Width(s.Fill), s.Grow(1), s.MinHeight(0)},
 				}, func(sidebar *kit.SidebarItems) {
-					sidebar.Item("new", "新建打包", kit.SidebarItemOptions{Icon: lucide.Plus()})
-					sidebar.Item("history", "打包记录", kit.SidebarItemOptions{
-						Icon: lucide.History(),
+					sidebar.Item("library", "应用库", kit.SidebarItemOptions{
+						Icon: lucide.LayoutGrid(),
 						Trailing: func() {
-							ui.Show(func() bool { return len(b.history.Get()) > 0 }, func() {
+							ui.Show(func() bool { return len(b.apps.Get()) > 0 }, func() {
 								kit.BadgeWith(func() string {
-									return strconv.Itoa(len(b.history.Get()))
+									return strconv.Itoa(len(b.apps.Get()))
 								}, kit.BadgeOptions{})
 							})
 						},
 					})
+					sidebar.Item("new", "新建打包", kit.SidebarItemOptions{Icon: lucide.Plus()})
+					sidebar.Item("ops", "操作记录", kit.SidebarItemOptions{Icon: lucide.ScrollText()})
 					ui.Text("工具").BaseStyle(s.FontSize(11), s.FontWeight(kit.TypeScale.LabelWeight), s.Padding(10, 10, 4, 10)).
 						Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
 					sidebar.Item("about", "关于", kit.SidebarItemOptions{Icon: lucide.Info()})
 				})
 			},
 			Content: func() {
+				ui.Show(func() bool { return b.nav.Get() == "library" }, func() { b.libraryPage() })
 				ui.Show(func() bool { return b.nav.Get() == "new" }, func() { b.newPage() })
-				ui.Show(func() bool { return b.nav.Get() == "history" }, func() { b.historyPage() })
+				ui.Show(func() bool { return b.nav.Get() == "ops" }, func() { b.opsPage() })
 				ui.Show(func() bool { return b.nav.Get() == "about" }, func() { b.aboutPage() })
 			},
 			StatusBar: func() {
@@ -511,7 +837,7 @@ func (b *builderState) newPage() {
 					})
 				})
 				column(func() {
-					card("网络代理", "代理密码会明文写进生成的程序，请勿把带凭据的产物分享给他人", func() {
+					card("网络代理", "代理密码在应用库中以机器密钥加密保存，但会明文写进生成的程序，请勿把带凭据的产物分享给他人", func() {
 						ui.Column().Style(s.Gap(12)).Children(func() {
 							ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 								for i, label := range []string{"直连", "HTTP", "SOCKS5"} {
@@ -585,58 +911,362 @@ func (b *builderState) newPage() {
 	})
 }
 
-// historyPage 列出本机打包历史（exe 同目录 history.json，不含代理密码）。
-func (b *builderState) historyPage() {
+// libraryPage 是应用库（默认页/总入口）：启动器风格图标网格
+// （点击图标直接启动，管理操作在右键/角落 ⋯ 菜单），可切换
+// 列表卡片视图，支持搜索。数据在 exe 同目录 history.json
+// （旧打包记录自动迁移），代理密码以机器密钥加密存储。
+func (b *builderState) libraryPage() {
 	tokens := kit.CurrentTokens()
 	kit.ScrollArea(kit.ScrollAreaOptions{
-		Label: "打包记录", FadeEdges: true, FadeColor: s.Palette.Background,
+		Label: "应用库", FadeEdges: true, FadeColor: s.Palette.Background,
 		Style: []s.Attr{s.Grow(1), s.Width(s.Fill), s.MinHeight(0)},
 	}, func() {
 		ui.Column().Style(s.Padding(12), s.Gap(12), s.Width(s.Fill)).Children(func() {
-			ui.Show(func() bool { return len(b.history.Get()) == 0 }, func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Grow(1)).Children(func() {
+					kit.SearchInput(b.search, kit.InputOptions{Placeholder: "搜索应用名 / URL / 路径"})
+				})
+				ui.Row().Style(s.Gap(6)).Children(func() {
+					pillOption("网格", func() bool { return b.libView.Get() != "list" },
+						func() { b.setLibView("grid") })
+					pillOption("列表", func() bool { return b.libView.Get() == "list" },
+						func() { b.setLibView("list") })
+				})
+				kit.Button("刷新状态", kit.ButtonOptions{
+					Variant: kit.Secondary, Size: kit.Small,
+					Override: kit.Override{
+						Leading: func() { ui.Icon(lucide.RefreshCw()).BaseStyle(s.Size(13)).AccessHidden(true) },
+						Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
+					},
+				}).OnClick(b.guard("刷新状态", func() {
+					b.apps.Set(refreshFileStatus(b.apps.Peek()))
+					b.statusOK.Set(true)
+					b.status.Set("应用库状态已刷新")
+				}))
+			})
+			ui.Show(func() bool { return len(b.apps.Get()) == 0 }, func() {
 				card("", "", func() {
-					kit.EmptyState("还没有打包记录", kit.NoticeOptions{
-						Description: "在「新建打包」里完成一次打包后，记录会显示在这里。",
+					kit.EmptyState("应用库还是空的", kit.NoticeOptions{
+						Description: "点右上角「新建打包」把第一个网页打包成程序，打包成功后会自动进入应用库，之后可从这里启动、重新打包和编辑。",
 					})
 				})
 			})
-			ui.For(b.history, func(e historyEntry) string {
-				return e.Time.Format(time.RFC3339Nano) + "|" + e.Out
-			}, func(e historyEntry) {
+			ui.Show(func() bool {
+				return len(b.apps.Get()) > 0 && len(filterApps(b.apps.Get(), b.search.Get())) == 0
+			}, func() {
 				card("", "", func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Width(s.Fill)).Children(func() {
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-							ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-								ui.Text(e.Name).BaseStyle(s.FontSize(13.5), s.FontWeight(kit.TypeScale.LabelWeight), s.SingleLine(true)).
-									Style(s.TextColor(func() s.Color { return tokens().Foreground }))
-								kit.BadgeWith(e.Proxy, kit.BadgeOptions{Pill: true})
-							})
-							ui.Text(e.URL).BaseStyle(s.FontSize(11.5), s.SingleLine(true)).
-								Style(s.TextColor(func() s.Color { return tokens().TextSecondary }))
-							ui.Text(fmt.Sprintf("%s · %.1f MiB · %s",
-								e.Time.Format("2006-01-02 15:04"), float64(e.Size)/(1<<20), e.Out)).
-								BaseStyle(s.FontSize(11.5), s.SingleLine(true)).
-								Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
-						})
-						kit.Button("复用", kit.ButtonOptions{Variant: kit.Secondary, Size: kit.Small}).OnClick(func() {
-							b.name.Set(e.Name)
-							b.url.Set(e.URL)
-							b.outPath.Set(e.Out)
-							b.nav.Set("new")
-						})
+					kit.EmptyState("没有匹配的应用", kit.NoticeOptions{
+						Description: "换个关键词试试（应用名、URL、输出路径、代理）。",
 					})
 				})
 			})
-			ui.Show(func() bool { return len(b.history.Get()) > 0 }, func() {
-				ui.Row().Style(s.Justify(s.End)).Children(func() {
-					kit.Button("清空记录", kit.ButtonOptions{Variant: kit.Ghost, Size: kit.Small}).OnClick(func() {
-						if err := clearHistory(historyPath()); err != nil {
-							b.fail("清空记录失败：%s", err.Error())
+			ui.Show(func() bool { return b.libView.Get() != "list" }, func() {
+				// 启动器网格：大图标+应用名，点击直接启动。
+				ui.Row().Style(s.Wrap(true), s.Gap(12), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+					ui.For(func() []appEntry {
+						return filterApps(b.apps.Get(), b.search.Get())
+					}, func(e appEntry) string { return e.ID }, func(e appEntry) {
+						b.appTile(e, tokens)
+					})
+				})
+			})
+			ui.Show(func() bool { return b.libView.Get() == "list" }, func() {
+				ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
+					ui.For(func() []appEntry {
+						return filterApps(b.apps.Get(), b.search.Get())
+					}, func(e appEntry) string { return e.ID }, func(e appEntry) {
+						b.appCard(e, tokens)
+					})
+				})
+			})
+			// 菜单触发的移除/删除确认（网格右键/角落菜单）。
+			ui.Show(func() bool { return !b.confirmDelete.Get() }, func() {
+				kit.AlertDialog(b.confirmOpen,
+					func() string { return "从应用库移除「" + b.pendingRemove.name() + "」？" },
+					func() string {
+						return "只移除应用库记录，产物文件保留在 " + b.pendingRemove.Out + "。"
+					},
+					ui.AlertButton{Label: "取消"},
+					ui.AlertButton{Label: "移除记录", OnClick: b.guard("移除应用", func() {
+						b.removeAppEntry(b.pendingRemove, false)
+					})})
+			})
+			ui.Show(func() bool { return b.confirmDelete.Get() }, func() {
+				kit.AlertDialog(b.confirmOpen,
+					func() string { return "删除「" + b.pendingRemove.name() + "」并移除记录？" },
+					func() string {
+						return "将删除产物文件 " + b.pendingRemove.Out + "，此操作不可撤销。正在运行的应用会删除失败。"
+					},
+					ui.AlertButton{Label: "取消"},
+					ui.AlertButton{Label: "删除文件", Destructive: true, OnClick: b.guard("删除应用文件", func() {
+						b.removeAppEntry(b.pendingRemove, true)
+					})})
+			})
+			ui.Text("应用库保存在构建器同目录 history.json（代理密码以机器密钥加密，换机器需编辑重填）；操作记录在 operations.json。打包产物内的代理密码仍为明文，带凭据的产物不要分享。").
+				BaseStyle(s.FontSize(11.5)).
+				Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
+		})
+	})
+}
+
+// appIconBitmap 是条目的图标位图（无自定义图标用 PagePack Logo）。
+func appIconBitmap(e appEntry, size int) *ui.Bitmap {
+	if len(e.Config.IconPNG) > 0 {
+		if bmp, err := ui.DecodeBitmapScaled(e.Config.IconPNG, size); err == nil {
+			return bmp
+		}
+	}
+	return logoBitmap
+}
+
+// appTile 是启动器网格瓷砖：大图标+应用名，点击直接启动；
+// 管理操作收进右键菜单与右上角 ⋯ 菜单。文件缺失标红。
+func (b *builderState) appTile(e appEntry, tokens func() kit.Tokens) {
+	tile := ui.Column().Style(s.Width(148), s.MinWidth(148), s.Gap(4), s.Padding(8, 10, 12, 10),
+		s.Radius(16), s.BorderWidth(1), s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			t := tokens()
+			border := t.Border
+			if b.highlight.Get() == e.ID {
+				border = t.Foreground
+			}
+			if !e.FileExists {
+				border = t.Danger
+			}
+			return s.Of(s.Background(t.Surface), s.BorderColor(border),
+				s.Hover(s.Background(t.SurfaceMuted)))
+		}))
+	tile.Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+			if !e.FileExists {
+				kit.BadgeWith("文件缺失", kit.BadgeOptions{Pill: true, Tone: kit.BadgeDanger})
+			} else if e.Legacy {
+				kit.BadgeWith("旧版", kit.BadgeOptions{Pill: true, Tone: kit.BadgeAmber})
+			}
+			ui.Spacer()
+			kit.DropdownMenu("", b.appMenu(e), kit.DropdownOptions{
+				Trigger: kit.ButtonOptions{
+					Variant: kit.Ghost, Size: kit.Small,
+					Override: kit.Override{
+						Leading: func() {
+							ui.Icon(lucide.Ellipsis()).BaseStyle(s.Size(16)).AccessHidden(true)
+						},
+						Trailing: func() {},
+						Style:    []s.Attr{s.MinHeight(24), s.Height(24), s.Padding(0, 6), s.Radius(999)},
+					},
+				},
+			})
+		})
+		ui.ButtonBase().Label("启动 "+e.name()).
+			BaseStyle(s.Direction(s.Vertical), s.Align(s.Center), s.Gap(8),
+				s.Padding(4, 2), s.Radius(12), s.Width(s.Fill), s.Cursor(s.CursorPointer)).
+			OnClick(b.guard("启动应用", func() { b.launchApp(e) })).
+			Children(func() {
+				ui.Image(appIconBitmap(e, 128)).BaseStyle(s.Size(64), s.Radius(14)).AccessHidden(true)
+				ui.Text(e.name()).BaseStyle(s.FontSize(13), s.FontWeight(kit.TypeScale.LabelWeight),
+					s.SingleLine(true), s.MaxWidth(128)).
+					Style(s.TextColor(func() s.Color { return tokens().Foreground }))
+				sub := e.proxySummary()
+				if !e.FileExists {
+					sub = "右键重新打包恢复"
+				}
+				ui.Text(sub).BaseStyle(s.FontSize(11), s.SingleLine(true), s.MaxWidth(128)).
+					Style(s.TextColor(func() s.Color {
+						if !e.FileExists {
+							return tokens().Danger
+						}
+						return tokens().TextMuted
+					}))
+			})
+	})
+	kit.ContextMenu(tile, b.appMenu(e))
+}
+
+// appCard 渲染应用库里一个应用：图标、名称、URL、代理、路径、
+// 大小/打包时间、文件状态与全部操作。刚打包/重打的条目高亮边框。
+func (b *builderState) appCard(e appEntry, tokens func() kit.Tokens) {
+	icon := appIconBitmap(e, 96)
+	cardEl := ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(8), s.Padding(14, 16),
+		s.Radius(12), s.BorderWidth(1),
+		s.Dynamic(func() s.Attr {
+			t := tokens()
+			border := t.Border
+			if b.highlight.Get() == e.ID {
+				border = t.Foreground
+			}
+			if !e.FileExists {
+				border = t.Danger
+			}
+			return s.Of(s.Background(t.Surface), s.BorderColor(border))
+		})).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Width(s.Fill)).Children(func() {
+			ui.Image(icon).BaseStyle(s.Size(44), s.Radius(10), s.NoShrink(true)).AccessHidden(true)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+					ui.Text(e.name()).BaseStyle(s.FontSize(14), s.FontWeight(kit.TypeScale.LabelWeight), s.SingleLine(true)).
+						Style(s.TextColor(func() s.Color { return tokens().Foreground }))
+					kit.BadgeWith(e.proxySummary(), kit.BadgeOptions{Pill: true})
+					if e.Legacy {
+						kit.BadgeWith("旧版记录", kit.BadgeOptions{Pill: true, Tone: kit.BadgeAmber})
+					}
+					if !e.FileExists {
+						kit.BadgeWith("文件缺失，可重新打包恢复", kit.BadgeOptions{Pill: true, Tone: kit.BadgeDanger})
+					} else if e.SizeChanged {
+						kit.BadgeWith("大小已变化", kit.BadgeOptions{Pill: true, Tone: kit.BadgeAmber})
+					}
+				})
+				ui.Text(e.Config.URL).BaseStyle(s.FontSize(11.5), s.SingleLine(true)).
+					Style(s.TextColor(func() s.Color { return tokens().TextSecondary }))
+				meta := e.Out
+				if e.FileExists {
+					meta += " · " + formatSize(e.FileSize)
+				} else if e.Size > 0 {
+					meta += " · 打包时 " + formatSize(e.Size)
+				}
+				if !e.PackedAt.IsZero() {
+					meta += " · 打包于 " + e.PackedAt.Format("2006-01-02 15:04")
+				}
+				if !e.LastLaunchAt.IsZero() {
+					meta += " · 上次启动 " + e.LastLaunchAt.Format("01-02 15:04")
+				}
+				ui.Text(meta).BaseStyle(s.FontSize(11.5), s.SingleLine(true)).
+					Style(s.TextColor(func() s.Color {
+						if !e.FileExists {
+							return tokens().Danger
+						}
+						return tokens().TextMuted
+					}))
+			})
+		})
+		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+			kit.Button("启动", kit.ButtonOptions{
+				Variant: kit.Primary, Size: kit.Small,
+				Override: kit.Override{
+					Leading: func() { ui.Icon(lucide.Play()).BaseStyle(s.Size(12)).AccessHidden(true) },
+					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
+				},
+			}).OnClick(b.guard("启动应用", func() { b.launchApp(e) }))
+			kit.Button("重新打包", kit.ButtonOptions{
+				Variant: kit.Secondary, Size: kit.Small,
+				Override: kit.Override{
+					Leading: func() { ui.Icon(lucide.RefreshCw()).BaseStyle(s.Size(12)).AccessHidden(true) },
+					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
+				},
+			}).OnClick(b.guard("重新打包", func() { b.repackApp(e) }))
+			kit.Button("编辑配置", kit.ButtonOptions{
+				Variant: kit.Secondary, Size: kit.Small,
+				Override: kit.Override{
+					Leading: func() { ui.Icon(lucide.SquarePen()).BaseStyle(s.Size(12)).AccessHidden(true) },
+					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
+				},
+			}).OnClick(b.guard("编辑配置", func() { b.editApp(e) }))
+			kit.Button("打开所在文件夹", kit.ButtonOptions{
+				Variant: kit.Ghost, Size: kit.Small,
+				Override: kit.Override{
+					Leading: func() { ui.Icon(lucide.FolderOpen()).BaseStyle(s.Size(12)).AccessHidden(true) },
+					Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)},
+				},
+			}).OnClick(b.guard("打开所在文件夹", func() { b.openAppFolder(e) }))
+			ui.Spacer()
+			kit.ConfirmFlow("移除", kit.ConfirmOptions{
+				Title:   "从应用库移除「" + e.name() + "」？",
+				Message: "只移除应用库记录，产物文件保留在 " + e.Out + "。",
+				Confirm: "移除记录", Cancel: "取消",
+				Trigger: kit.ButtonOptions{
+					Variant: kit.Ghost, Size: kit.Small,
+					Override: kit.Override{Style: []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)}},
+				},
+			}, b.guard("移除应用", func() { b.removeAppEntry(e, false) }))
+			kit.ConfirmFlow("删除文件", kit.ConfirmOptions{
+				Title:       "删除「" + e.name() + "」并移除记录？",
+				Message:     "将删除产物文件 " + e.Out + "，此操作不可撤销。正在运行的应用会删除失败。",
+				Confirm:     "删除文件",
+				Cancel:      "取消",
+				Destructive: true,
+				Trigger: kit.ButtonOptions{
+					Variant: kit.Ghost, Size: kit.Small,
+					Override: kit.Override{Style: []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)}},
+				},
+			}, b.guard("删除应用文件", func() { b.removeAppEntry(e, true) }))
+		})
+	})
+	kit.ContextMenu(cardEl, b.appMenu(e))
+}
+
+// opsPage 是操作记录：打包/重新打包/启动/编辑/移除及失败，
+// 带时间与结果，可清空。数据在 exe 同目录 operations.json。
+func (b *builderState) opsPage() {
+	tokens := kit.CurrentTokens()
+	kit.ScrollArea(kit.ScrollAreaOptions{
+		Label: "操作记录", FadeEdges: true, FadeColor: s.Palette.Background,
+		Style: []s.Attr{s.Grow(1), s.Width(s.Fill), s.MinHeight(0)},
+	}, func() {
+		ui.Column().Style(s.Padding(12), s.Gap(12), s.Width(s.Fill)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+				ui.Text(func() string {
+					return fmt.Sprintf("共 %d 条（最多保留 %d 条）", len(b.ops.Get()), opsMax)
+				}).BaseStyle(s.FontSize(11.5)).
+					Style(s.TextColor(func() s.Color { return tokens().TextSecondary }))
+				ui.Spacer()
+				ui.Show(func() bool { return len(b.ops.Get()) > 0 }, func() {
+					kit.ConfirmFlow("清空记录", kit.ConfirmOptions{
+						Title:   "清空全部操作记录？",
+						Message: "只清空操作日志，不影响应用库和已打包的应用。",
+						Confirm: "清空", Cancel: "取消", Destructive: true,
+						Trigger: kit.ButtonOptions{
+							Variant: kit.Ghost, Size: kit.Small,
+							Override: kit.Override{Style: []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(999)}},
+						},
+					}, b.guard("清空操作记录", func() {
+						if err := clearOps(operationsPath()); err != nil {
+							b.fail("清空操作记录失败：%s", err.Error())
 							return
 						}
-						b.history.Set(nil)
+						b.ops.Set([]opEntry{})
 						b.statusOK.Set(true)
-						b.status.Set("打包记录已清空")
+						b.status.Set("操作记录已清空")
+					}))
+				})
+			})
+			ui.Show(func() bool { return len(b.ops.Get()) == 0 }, func() {
+				card("", "", func() {
+					kit.EmptyState("还没有操作记录", kit.NoticeOptions{
+						Description: "打包、重新打包、启动、编辑和移除操作都会记录在这里，失败也会标明原因。",
+					})
+				})
+			})
+			ui.For(b.ops, func(o opEntry) string {
+				return o.Time.Format(time.RFC3339Nano) + "|" + string(o.Kind) + "|" + o.Out
+			}, func(o opEntry) {
+				card("", "", func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Width(s.Fill)).Children(func() {
+						if o.OK {
+							kit.BadgeWith(o.Kind.label(), kit.BadgeOptions{Pill: true, Tone: kit.BadgeGreen})
+						} else {
+							kit.BadgeWith(o.Kind.label()+"失败", kit.BadgeOptions{Pill: true, Tone: kit.BadgeDanger})
+						}
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							title := o.Name
+							if title == "" {
+								title = o.Out
+							}
+							ui.Text(title).BaseStyle(s.FontSize(13), s.FontWeight(kit.TypeScale.LabelWeight), s.SingleLine(true)).
+								Style(s.TextColor(func() s.Color { return tokens().Foreground }))
+							detail := o.Time.Format("2006-01-02 15:04:05")
+							if o.Out != "" {
+								detail += " · " + o.Out
+							}
+							if o.Detail != "" {
+								detail += " · " + o.Detail
+							}
+							ui.Text(detail).BaseStyle(s.FontSize(11.5), s.SingleLine(true)).
+								Style(s.TextColor(func() s.Color {
+									if !o.OK {
+										return tokens().Danger
+									}
+									return tokens().TextMuted
+								}))
+						})
 					})
 				})
 			})
@@ -664,6 +1294,8 @@ func (b *builderState) aboutPage() {
 						BaseStyle(s.FontSize(12.5))
 					ui.Text("原理：单二进制双模式。无内嵌配置时是构建器；打包 = 复制自身二进制 + 尾部追加配置块，生成的程序读尾部配置以应用模式运行（WebView 打开配置的 URL）。").
 						BaseStyle(s.FontSize(12.5))
+					ui.Text("应用库：构建器同时是打包应用的管理平台与总入口。打包成功自动入库（同目录 history.json，旧版打包记录自动迁移），启动器网格点击图标直接启动，管理操作在右键/角落菜单，可切换列表视图、搜索；文件缺失会标红并可重新打包恢复。打包/重打/启动/编辑/移除及失败都记入操作记录（operations.json）。构建器本身有托盘图标，关窗最小化到托盘，单实例双击唤回。").
+						BaseStyle(s.FontSize(12.5))
 				})
 			})
 			card("限制", "", func() {
@@ -673,7 +1305,7 @@ func (b *builderState) aboutPage() {
 						"Chromium/WebView2 不支持 SOCKS5 用户名密码认证；带认证的 SOCKS5 先经本地工具转发为无认证。",
 						"macOS 上 WKWebView 不读代理环境变量，走系统代理。",
 						"生成的程序未签名，Windows SmartScreen / macOS Gatekeeper 首次运行需手动放行。",
-						"代理密码明文写进生成程序的尾部配置，带凭据的产物不要分享给他人。",
+						"代理密码在应用库中以机器密钥加密存储（换机器/改主机名后需编辑重填），但明文写进生成程序的尾部配置，带凭据的产物不要分享给他人。",
 						"Windows 需 WebView2 Runtime（Win10/11 一般自带）。",
 					} {
 						ui.Text("· " + line).BaseStyle(s.FontSize(12.5))
