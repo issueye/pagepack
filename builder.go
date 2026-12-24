@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -34,13 +35,15 @@ type builderState struct {
 	collapsed *ui.Signal[bool]
 	history   *ui.Signal[[]historyEntry]
 
-	name      *ui.Signal[string]
-	url       *ui.Signal[string]
-	width     *ui.Signal[float64]
-	height    *ui.Signal[float64]
-	userAgent *ui.Signal[string]
-	iconPath  *ui.Signal[string]
-	outPath   *ui.Signal[string]
+	name        *ui.Signal[string]
+	url         *ui.Signal[string]
+	width       *ui.Signal[float64]
+	height      *ui.Signal[float64]
+	userAgent   *ui.Signal[string]
+	iconPath    *ui.Signal[string]
+	iconPreview *ui.Signal[*ui.Bitmap]
+	iconInfo    *ui.Signal[string]
+	outPath     *ui.Signal[string]
 
 	proxyKind *ui.Signal[int] // 0 直连 1 HTTP 2 SOCKS5
 	proxyHost *ui.Signal[string]
@@ -63,6 +66,7 @@ func newBuilderState() *builderState {
 		name:    ui.NewSignal("Muse"), url: ui.NewSignal("https://muse.ai"),
 		width: ui.NewSignal(1180.0), height: ui.NewSignal(800.0),
 		userAgent: ui.NewSignal(edgeUA), iconPath: ui.NewSignal(""),
+		iconPreview: ui.NewSignal[*ui.Bitmap](nil), iconInfo: ui.NewSignal(""),
 		outPath:   ui.NewSignal(filepath.Join(home, "Muse.exe")),
 		proxyKind: ui.NewSignal(0), proxyHost: ui.NewSignal("127.0.0.1"),
 		proxyPort: ui.NewSignal("7890"), proxyUser: ui.NewSignal(""),
@@ -100,18 +104,11 @@ func (b *builderState) config() (AppConfig, error) {
 		cfg.Proxy.Password = b.proxyPass.Peek()
 	}
 	if p := strings.TrimSpace(b.iconPath.Peek()); p != "" {
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return cfg, fmt.Errorf("读取图标失败：%w", err)
-		}
-		if len(data) > 4<<20 {
-			return cfg, fmt.Errorf("图标文件过大（上限 4 MiB）")
-		}
-		png, err := iconToPNG(data)
+		icon, err := loadIconFile(p)
 		if err != nil {
 			return cfg, err
 		}
-		cfg.IconPNG = png
+		cfg.IconPNG = icon.PNG
 	}
 	cfg.defaults()
 	if u, err := normalizeURL(cfg.URL); err == nil {
@@ -123,6 +120,68 @@ func (b *builderState) config() (AppConfig, error) {
 func (b *builderState) fail(format string, args ...any) {
 	b.statusOK.Set(false)
 	b.status.Set(fmt.Sprintf(format, args...))
+}
+
+// updateUI 把信号写入切回主线程。beta.14 保留模式下 ui 的一切
+// 都在主线程跑（ui/doc.go），goroutine 里直接 Set 信号会与
+// 渲染竞态甚至崩掉进程——文件对话框回调必须经 Window.Update。
+func (b *builderState) updateUI(fn func()) {
+	if b.win != nil {
+		b.win.Update(fn)
+		return
+	}
+	fn()
+}
+
+func (b *builderState) failAsync(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	b.updateUI(func() {
+		b.statusOK.Set(false)
+		b.status.Set(msg)
+	})
+}
+
+// builderLogPath 是构建器日志（exe 同目录），panic 兜底写这里。
+func builderLogPath() string {
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), "pagepack-builder.log")
+	}
+	return "pagepack-builder.log"
+}
+
+func appendBuilderLog(context string, recovered any) {
+	line := fmt.Sprintf("[%s] %s panic: %v\n%s\n",
+		time.Now().Format(time.RFC3339), context, recovered, debug.Stack())
+	f, err := os.OpenFile(builderLogPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.WriteString(line)
+}
+
+// guard 包住主线程事件处理：panic 时写日志+状态栏明示，不静默死掉。
+func (b *builderState) guard(name string, fn func()) func() {
+	return func() {
+		defer func() {
+			if r := recover(); r != nil {
+				appendBuilderLog(name, r)
+				b.fail("%s出错（已记录到 pagepack-builder.log）：%v", name, r)
+			}
+		}()
+		fn()
+	}
+}
+
+// guardAsync 是 goroutine 版：恢复后经主线程更新状态栏。
+func (b *builderState) guardAsync(name string, fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			appendBuilderLog(name, r)
+			b.failAsync("%s出错（已记录到 pagepack-builder.log）：%v", name, r)
+		}
+	}()
+	fn()
 }
 
 func (b *builderState) pack() {
@@ -156,31 +215,70 @@ func (b *builderState) pack() {
 }
 
 func (b *builderState) pickIcon() {
-	go func() {
+	go b.guardAsync("选择图标", func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent: b.win, Title: "选择图标（PNG/ICO）",
 			Filters: []mygo.FileFilter{{Name: "图标", Extensions: []string{"png", "ico"}}},
 		})
-		if err == nil && len(paths) > 0 {
-			b.iconPath.Set(paths[0])
+		if err != nil {
+			b.failAsync("打开图标选择框失败：%s", err.Error())
+			return
 		}
-	}()
+		if len(paths) == 0 {
+			return // 用户取消
+		}
+		path := paths[0]
+		// 先在 goroutine 里完整校验+生成缩略图，坏图不进表单。
+		icon, err := loadIconFile(path)
+		if err != nil {
+			b.failAsync("%s", err.Error())
+			return
+		}
+		b.updateUI(func() {
+			bitmap, err := ui.DecodeBitmapScaled(icon.Thumb, iconThumbSize)
+			if err != nil {
+				b.fail("图标预览解码失败：%s", err.Error())
+				return
+			}
+			b.iconPath.Set(path)
+			b.iconPreview.Set(bitmap)
+			b.iconInfo.Set(fmt.Sprintf("%s · %d×%d", filepath.Base(path), icon.Width, icon.Height))
+			b.statusOK.Set(true)
+			b.status.Set("图标已选择：" + filepath.Base(path))
+		})
+	})
+}
+
+func (b *builderState) clearIcon() {
+	b.iconPath.Set("")
+	b.iconPreview.Set(nil)
+	b.iconInfo.Set("")
 }
 
 func (b *builderState) pickOutput() {
-	go func() {
+	go b.guardAsync("选择输出路径", func() {
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent: b.win, Title: "打包输出",
 			DefaultPath: b.outPath.Peek(),
 			Filters:     []mygo.FileFilter{{Name: "程序", Extensions: []string{"exe", "*"}}},
 		})
-		if err == nil && path != "" {
-			b.outPath.Set(path)
+		if err != nil {
+			b.failAsync("打开保存框失败：%s", err.Error())
+			return
 		}
-	}()
+		if path != "" {
+			b.updateUI(func() { b.outPath.Set(path) })
+		}
+	})
 }
 
 func runBuilder() {
+	defer func() {
+		if r := recover(); r != nil {
+			appendBuilderLog("构建器", r)
+			panic(r) // 已留日志，再向上抛，不假装无事
+		}
+	}()
 	b := newBuilderState()
 	mygo.App.WhenReady(func() {
 		// 深浅色跟随系统：初始取系统外观，系统变化时同步。
@@ -312,7 +410,7 @@ func (b *builderState) view(appearance *kit.Appearance) {
 								Leading: func() { ui.Icon(lucide.PackageOpen()).BaseStyle(s.Size(13)).AccessHidden(true) },
 								Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(9)},
 							},
-						}).OnClick(b.pack)
+						}).OnClick(b.guard("打包", b.pack))
 					})
 				},
 			},
@@ -388,7 +486,20 @@ func (b *builderState) newPage() {
 										ui.Column().Style(s.Grow(1)).Children(func() {
 											kit.TextInput(b.iconPath, kit.InputOptions{Placeholder: "不填则用 PagePack Logo"})
 										})
-										kit.Button("选择…", kit.ButtonOptions{Variant: kit.Secondary, Size: kit.Small}).OnClick(b.pickIcon)
+										kit.Button("选择…", kit.ButtonOptions{Variant: kit.Secondary, Size: kit.Small}).OnClick(b.guard("选择图标", b.pickIcon))
+									})
+									ui.Show(func() bool { return b.iconPreview.Get() != nil }, func() {
+										ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+											ui.Image(func() ui.ImageSource {
+												if bmp := b.iconPreview.Get(); bmp != nil {
+													return bmp
+												}
+												return nil
+											}).BaseStyle(s.Size(40), s.Radius(8)).AccessHidden(true)
+											ui.Text(func() string { return b.iconInfo.Get() }).
+												BaseStyle(s.FontSize(11.5), s.SingleLine(true))
+											kit.Button("清除", kit.ButtonOptions{Variant: kit.Ghost, Size: kit.Small}).OnClick(b.guard("清除图标", b.clearIcon))
+										})
 									})
 								})
 							field("UserAgent",
@@ -453,14 +564,14 @@ func (b *builderState) newPage() {
 					field("输出路径", "", func() {
 						kit.TextInput(b.outPath, kit.InputOptions{})
 					})
-					kit.Button("选择…", kit.ButtonOptions{Variant: kit.Secondary, Size: kit.Small}).OnClick(b.pickOutput)
+					kit.Button("选择…", kit.ButtonOptions{Variant: kit.Secondary, Size: kit.Small}).OnClick(b.guard("选择输出路径", b.pickOutput))
 					kit.Button("打包", kit.ButtonOptions{
 						Variant: kit.Primary, Size: kit.Small,
 						Override: kit.Override{
 							Leading: func() { ui.Icon(lucide.PackageOpen()).BaseStyle(s.Size(13)).AccessHidden(true) },
 							Style:   []s.Attr{s.MinHeight(26), s.Height(26), s.Radius(9)},
 						},
-					}).OnClick(b.pack)
+					}).OnClick(b.guard("打包", b.pack))
 				})
 			})
 			ui.Show(func() bool { return b.status.Get() != "" }, func() {
