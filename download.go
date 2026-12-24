@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,6 +30,7 @@ type downloadRecord struct {
 	URL        string         `json:"url,omitempty"`
 	Path       string         `json:"path,omitempty"` // 保存完整路径
 	Status     downloadStatus `json:"status"`
+	Via        string         `json:"via,omitempty"` // 经代理 HTTP host:port / 直连 / 本地生成
 	Received   int64          `json:"received,omitempty"`
 	Total      int64          `json:"total,omitempty"`
 	Size       int64          `json:"size,omitempty"`
@@ -38,6 +40,35 @@ type downloadRecord struct {
 }
 
 const downloadsMax = 100
+
+// isNetworkDownload 判断下载是否走网络：http/https 走 WebView
+// 引擎的网络栈（与页面请求共用代理配置）；blob/data 是页面
+// 本地生成、无网络请求，不经代理也不直连。
+func isNetworkDownload(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+// downloadVia 是下载记录/状态栏里明示的通道，让用户确认这条
+// 下载经哪条代理（或直连/本地生成）。不含代理凭据。
+func downloadVia(p ProxyConfig, rawURL string) string {
+	if !isNetworkDownload(rawURL) {
+		return "本地生成（无网络）"
+	}
+	if p.Enabled() {
+		return "经代理 " + p.summary()
+	}
+	return "直连"
+}
+
+// downloadFailure 给网络下载失败补上代理上下文：配置了代理时
+// 明示经哪条代理、不会自动直连重试，不静默降级。
+func downloadFailure(err error, p ProxyConfig, rawURL string) error {
+	if err == nil || !p.Enabled() || !isNetworkDownload(rawURL) {
+		return err
+	}
+	return fmt.Errorf("%w（经代理 %s，未自动直连）", err, p.summary())
+}
 
 func (r downloadRecord) percent() int {
 	if r.Status == downloadDone {
@@ -230,13 +261,18 @@ func (st *appState) registerDownloads(page *mygo.Page) {
 	}
 	page.OnWillDownload(func(e *mygo.DownloadEvent) {
 		now := time.Now()
+		// 下载由 WebView 引擎发起，与页面请求共用创建前注入的
+		// --proxy-server（主窗与弹窗同一浏览器进程），配置了
+		// 代理时网络下载自动经该代理，407 由 setupPageHandlers
+		// 的认证处理器应答；本工具没有自实现 HTTP 下载。
+		via := downloadVia(st.cfg.Proxy, e.URL)
 		id := fmt.Sprintf("%d-%s", now.UnixNano(), sanitizeDownloadName(e.SuggestedName))
 		path, err := downloadPath(e.SuggestedName)
 		if err != nil {
 			e.PreventDefault()
 			st.downloads.Set(addDownload(st.downloads.Peek(), downloadRecord{
 				ID: id, Name: sanitizeDownloadName(e.SuggestedName), URL: e.URL,
-				Status: downloadFailed, Err: "无法确定保存路径：" + err.Error(),
+				Status: downloadFailed, Via: via, Err: "无法确定保存路径：" + err.Error(),
 				StartedAt: now, FinishedAt: now,
 			}))
 			st.persistDownloads()
@@ -247,10 +283,10 @@ func (st *appState) registerDownloads(page *mygo.Page) {
 		e.Path = path
 		st.downloads.Set(addDownload(st.downloads.Peek(), downloadRecord{
 			ID: id, Name: filepath.Base(path), URL: e.URL, Path: path,
-			Status: downloadRunning, StartedAt: now,
+			Status: downloadRunning, Via: via, StartedAt: now,
 		}))
 		st.persistDownloads()
-		st.setStatus("正在下载：" + filepath.Base(path) + " → " + path)
+		st.setStatus("正在下载（" + via + "）：" + filepath.Base(path) + " → " + path)
 		// 下载开始自动弹出浮窗：文件名、保存完整路径、进度一眼可见。
 		st.showDownloads()
 		// beta.14 的 ControlDownload 提供进度（主线程回调）；
@@ -271,7 +307,7 @@ func (st *appState) registerDownloads(page *mygo.Page) {
 				st.downloads.Set(out)
 			}
 			if percent >= 0 {
-				st.setStatus("正在下载：" + filepath.Base(path) +
+				st.setStatus("正在下载（" + via + "）：" + filepath.Base(path) +
 					"（" + strconv.Itoa(percent) + "%）→ " + path)
 			}
 		})
@@ -283,15 +319,17 @@ func (st *appState) registerDownloads(page *mygo.Page) {
 				size = info.Size()
 			}
 		}
-		if out, ok := finishDownload(st.downloads.Peek(), d.Path, d.URL, d.Err, size, time.Now()); ok {
+		// 代理失败明示经哪条代理、不自动直连重试，不静默降级。
+		failErr := downloadFailure(d.Err, st.cfg.Proxy, d.URL)
+		if out, ok := finishDownload(st.downloads.Peek(), d.Path, d.URL, failErr, size, time.Now()); ok {
 			st.downloads.Set(out)
 			st.persistDownloads()
 		}
-		if d.Err != nil {
-			st.setStatus("下载失败：" + d.Err.Error() + "（" + d.URL + "）")
+		if failErr != nil {
+			st.setStatus("下载失败：" + failErr.Error() + "（" + d.URL + "）")
 			return
 		}
-		st.setStatus("下载完成：" + d.Path)
+		st.setStatus("下载完成（" + downloadVia(st.cfg.Proxy, d.URL) + "）：" + d.Path)
 	})
 }
 

@@ -78,6 +78,14 @@ func TestProxyArgNoCredentials(t *testing.T) {
 	if got := mergeBrowserArgs("--proxy-server=http://old:1 --foo", ""); got != "--foo" {
 		t.Fatalf("mergeBrowserArgs direct: %q", got)
 	}
+	// 继承环境里的绕过参数必须剥掉，否则部分请求（含下载）直连。
+	got := mergeBrowserArgs(
+		"--no-proxy-server --proxy-bypass-list=*.example.com --proxy-pac-url=http://x/pac --proxy-auto-detect --proxy-server http://old:1 --foo",
+		"http://127.0.0.1:7897")
+	want := "--foo --proxy-server=http://127.0.0.1:7897 --proxy-bypass-list=<-loopback>"
+	if got != want {
+		t.Fatalf("mergeBrowserArgs proxy:\n got %q\nwant %q", got, want)
+	}
 }
 
 func TestIconToPNG(t *testing.T) {

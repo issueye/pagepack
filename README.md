@@ -46,8 +46,17 @@ pagepack -inspect Muse.exe   # 查看尾部配置
 - 默认标准 Edge UA：嵌入式 UA 可能被站点白屏拦截（muse.ai 实测）。
 - 代理在 WebView 创建前注入：Windows 走 WebView2
   `--proxy-server`，HTTP 代理认证经 407 应答；代理失败明示报错，
-  不静默直连。
-- 下载：Untrusted 页面必须注册下载处理，否则 mygo 取消下载；
+  不静默直连。继承环境里的 `--no-proxy-server` /
+  `--proxy-bypass-list` / PAC / 自动检测与 Linux 的 `no_proxy`
+  会被剥掉，并去掉 Chromium 对 localhost 的隐式绕过，保证
+  所有网络请求都经配置代理。
+- 下载：由 WebView 引擎发起、与页面请求共用同一代理配置，
+  配置了代理时网络下载（含弹窗窗口）自动经该代理，407 认证
+  同样应答；本工具没有自实现 HTTP 下载，不存在绕过代理的
+  下载路径。blob/data 是页面本地生成、无网络请求。下载列表
+  每条明示通道（经代理 HTTP host:port / 直连 / 本地生成），
+  代理下下载失败明示经哪条代理且未自动直连。Untrusted 页面
+  必须注册下载处理，否则 mygo 取消下载；
   本工具主窗口与每个弹窗窗口都已注册，保存到系统「下载」
   目录、重名编号、状态栏显示进度与完成路径。顶栏有「下载」
   胶囊按钮（进行中显示数量/进度），下载开始自动弹出右上角
@@ -73,7 +82,7 @@ pagepack -inspect Muse.exe   # 查看尾部配置
   用户名密码认证；带认证的 SOCKS5 先经本地工具（如 Clash 本地
   端口）转发为无认证。HTTP 代理认证可直接填。
 - **macOS 代理**：WKWebView 不读环境变量，mygo 未暴露代理配置，
-  macOS 上走系统代理，配置里的代理不生效。
+  macOS 上页面与下载都走系统代理，配置里的代理不生效。
 - **未签名**：生成的 exe 未做代码签名，Windows SmartScreen /
   macOS Gatekeeper 首次运行需手动放行。
 - **代理密码明文**：写进生成程序的尾部配置（JSON），拿到文件

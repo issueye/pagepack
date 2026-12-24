@@ -248,17 +248,37 @@ func packAppFrom(base string, cfg AppConfig, outPath string) (int64, error) {
 	return int64(len(packed)), nil
 }
 
-// mergeBrowserArgs 替换/移除既有 --proxy-server（同 webview-probe 已验证实现）。
+// mergeBrowserArgs 替换/移除既有代理相关参数。下载由 WebView
+// 引擎发起、与页面请求共用浏览器进程的代理配置，所以只要
+// --proxy-server 在 WebView 创建前注入，下载（含弹窗窗口）
+// 就走同一代理；但继承环境里若带 --no-proxy-server /
+// --proxy-bypass-list / --proxy-pac-url / --proxy-auto-detect，
+// 部分请求（包括下载）可能绕过配置代理直连，必须一并剥掉。
+// 启用代理时再加 --proxy-bypass-list=<-loopback>，去掉 Chromium
+// 对 localhost 的隐式绕过，保证所有网络请求都经配置代理。
 func mergeBrowserArgs(existing, arg string) string {
+	fields := strings.Fields(existing)
 	var kept []string
-	for _, f := range strings.Fields(existing) {
-		if strings.HasPrefix(f, "--proxy-server=") || f == "--proxy-server" {
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		name := f
+		if j := strings.Index(f, "="); j >= 0 {
+			name = f[:j]
+		}
+		switch name {
+		case "--proxy-server", "--proxy-bypass-list", "--proxy-pac-url":
+			if !strings.Contains(f, "=") && i+1 < len(fields) &&
+				!strings.HasPrefix(fields[i+1], "--") {
+				i++ // 跳过空格形式的参数值
+			}
+			continue
+		case "--no-proxy-server", "--proxy-auto-detect":
 			continue
 		}
 		kept = append(kept, f)
 	}
 	if arg != "" {
-		kept = append(kept, "--proxy-server="+arg)
+		kept = append(kept, "--proxy-server="+arg, "--proxy-bypass-list=<-loopback>")
 	}
 	return strings.Join(kept, " ")
 }
@@ -280,6 +300,13 @@ func applyProxyEnv(p ProxyConfig) {
 		} else {
 			_ = os.Setenv(k, arg)
 		}
+	}
+	if arg != "" {
+		// Linux libsoup 读 no_proxy 决定绕过名单：继承环境里的
+		// no_proxy 会让命中的主机（含其下载）直连，启用代理时清掉，
+		// 保证所有网络请求都经配置代理（同 --proxy-bypass-list 处理）。
+		_ = os.Unsetenv("no_proxy")
+		_ = os.Unsetenv("NO_PROXY")
 	}
 }
 

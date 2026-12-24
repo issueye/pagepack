@@ -167,6 +167,10 @@ func (st *appState) downloadRow(r downloadRecord) {
 		} else if formatSize(size) != "" {
 			meta = formatSize(size) + " · " + meta
 		}
+		if r.Via != "" {
+			// 明示这条下载经哪条代理（或直连/本地生成），便于确认。
+			meta += " · " + r.Via
+		}
 		ui.Text(meta).BaseStyle(s.FontSize(11.5), s.SingleLine(true)).
 			Style(s.TextColor(func() s.Color { return tokens().TextMuted }))
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {

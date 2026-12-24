@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -89,5 +90,38 @@ func TestAddDownloadCapsAtMax(t *testing.T) {
 	}
 	if len(records) != downloadsMax {
 		t.Fatalf("应截断到 %d， got %d", downloadsMax, len(records))
+	}
+}
+
+func TestDownloadViaProxy(t *testing.T) {
+	http := ProxyConfig{Type: ProxyHTTP, Host: "127.0.0.1", Port: 7897, Username: "u", Password: "secret"}
+	if got := downloadVia(http, "https://example.com/a.zip"); got != "经代理 HTTP 127.0.0.1:7897（带认证）" {
+		t.Fatalf("网络下载应明示经代理，got %q", got)
+	}
+	if strings.Contains(downloadVia(http, "https://example.com/a.zip"), "secret") {
+		t.Fatal("通道文案不得含代理密码")
+	}
+	socks := ProxyConfig{Type: ProxySOCKS5, Host: "127.0.0.1", Port: 1080}
+	if got := downloadVia(socks, "http://example.com/a.zip"); got != "经代理 SOCKS5 127.0.0.1:1080" {
+		t.Fatalf("SOCKS5 下载通道不对，got %q", got)
+	}
+	// blob/data 本地生成、无网络，不经代理也不算直连。
+	if got := downloadVia(http, "blob:https://muse.ai/abc"); got != "本地生成（无网络）" {
+		t.Fatalf("blob 下载通道不对，got %q", got)
+	}
+	if got := downloadVia(ProxyConfig{Type: ProxyDirect}, "https://example.com/a.zip"); got != "直连" {
+		t.Fatalf("直连下载通道不对，got %q", got)
+	}
+	// 代理下网络下载失败明示代理且不自动直连；blob/直连不加注。
+	err := downloadFailure(errors.New("连接被拒"), http, "https://example.com/a.zip")
+	if !strings.Contains(err.Error(), "经代理 HTTP 127.0.0.1:7897") ||
+		!strings.Contains(err.Error(), "未自动直连") {
+		t.Fatalf("代理下载失败应明示，got %v", err)
+	}
+	if got := downloadFailure(errors.New("x"), http, "blob:https://x/1"); got.Error() != "x" {
+		t.Fatalf("blob 失败不应加代理注，got %v", got)
+	}
+	if downloadFailure(nil, http, "https://example.com/a.zip") != nil {
+		t.Fatal("无错误应返回 nil")
 	}
 }
