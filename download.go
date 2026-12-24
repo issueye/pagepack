@@ -1,53 +1,320 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 )
 
+// downloadStatus 是下载记录状态。
+type downloadStatus string
+
+const (
+	downloadRunning downloadStatus = "downloading"
+	downloadDone    downloadStatus = "done"
+	downloadFailed  downloadStatus = "failed"
+)
+
+// downloadRecord 是一条下载记录，展示在顶栏「下载」浮窗里，
+// 并持久化到应用数据目录，重启后仍可见历史。
+type downloadRecord struct {
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	URL        string         `json:"url,omitempty"`
+	Path       string         `json:"path,omitempty"` // 保存完整路径
+	Status     downloadStatus `json:"status"`
+	Received   int64          `json:"received,omitempty"`
+	Total      int64          `json:"total,omitempty"`
+	Size       int64          `json:"size,omitempty"`
+	Err        string         `json:"err,omitempty"`
+	StartedAt  time.Time      `json:"startedAt"`
+	FinishedAt time.Time      `json:"finishedAt,omitempty"`
+}
+
+const downloadsMax = 100
+
+func (r downloadRecord) percent() int {
+	if r.Status == downloadDone {
+		return 100
+	}
+	if r.Total <= 0 {
+		return -1 // 总量未知
+	}
+	p := int(r.Received * 100 / r.Total)
+	if p > 100 {
+		p = 100
+	}
+	return p
+}
+
+// statusText 是浮窗里每项的状态文案。
+func (r downloadRecord) statusText() string {
+	switch r.Status {
+	case downloadRunning:
+		if p := r.percent(); p >= 0 {
+			return fmt.Sprintf("下载中 %d%%", p)
+		}
+		return "下载中"
+	case downloadDone:
+		return "已完成"
+	case downloadFailed:
+		if r.Err != "" {
+			return "失败：" + r.Err
+		}
+		return "失败"
+	}
+	return string(r.Status)
+}
+
+func formatSize(n int64) string {
+	switch {
+	case n <= 0:
+		return ""
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KiB", float64(n)/1024)
+	case n < 1024*1024*1024:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1024*1024))
+	default:
+		return fmt.Sprintf("%.2f GiB", float64(n)/(1024*1024*1024))
+	}
+}
+
+// downloadsPath 是下载记录文件：应用数据目录（App 名已按
+// 应用名+URL 哈希设置，各打包应用互不串扰）下的 downloads.json。
+func downloadsPath() string {
+	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil && dir != "" {
+		return filepath.Join(dir, "downloads.json")
+	}
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), "pagepack-downloads.json")
+	}
+	return "pagepack-downloads.json"
+}
+
+// loadDownloads 读历史记录；上次退出时还在下载的标为已中断，
+// 不让它永远停在「下载中」。
+func loadDownloads(path string) []downloadRecord {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var records []downloadRecord
+	if json.Unmarshal(data, &records) != nil {
+		return nil
+	}
+	for i := range records {
+		if records[i].Status == downloadRunning {
+			records[i].Status = downloadFailed
+			records[i].Err = "应用退出，下载已中断"
+		}
+	}
+	if len(records) > downloadsMax {
+		records = records[:downloadsMax]
+	}
+	return records
+}
+
+func saveDownloads(path string, records []downloadRecord) error {
+	if len(records) > downloadsMax {
+		records = records[:downloadsMax]
+	}
+	data, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+// addDownload 把新记录放最前面并截断到上限。
+func addDownload(records []downloadRecord, r downloadRecord) []downloadRecord {
+	out := append([]downloadRecord{r}, records...)
+	if len(out) > downloadsMax {
+		out = out[:downloadsMax]
+	}
+	return out
+}
+
+// updateDownload 按 ID 就地更新一条记录，返回新切片（信号靠
+// 换切片触发重渲染）与是否找到。
+func updateDownload(records []downloadRecord, id string, fn func(*downloadRecord)) ([]downloadRecord, bool) {
+	out := make([]downloadRecord, len(records))
+	copy(out, records)
+	for i := range out {
+		if out[i].ID == id {
+			fn(&out[i])
+			return out, true
+		}
+	}
+	return records, false
+}
+
+// finishDownload 把与 path/url 匹配的最新一条下载中记录标为
+// 完成/失败（OnDownloadDone 不带我们自己的 ID，靠路径+URL 对账）。
+func finishDownload(records []downloadRecord, path, rawURL string, err error, size int64, now time.Time) ([]downloadRecord, bool) {
+	out := make([]downloadRecord, len(records))
+	copy(out, records)
+	for i := range out {
+		r := &out[i]
+		if r.Status != downloadRunning {
+			continue
+		}
+		if (path != "" && r.Path == path) || (path == "" && rawURL != "" && r.URL == rawURL) {
+			r.FinishedAt = now
+			if err != nil {
+				r.Status = downloadFailed
+				r.Err = err.Error()
+			} else {
+				r.Status = downloadDone
+				r.Size = size
+				if r.Total == 0 {
+					r.Total = size
+				}
+				r.Received = size
+			}
+			return out, true
+		}
+	}
+	return records, false
+}
+
+func activeDownloads(records []downloadRecord) int {
+	n := 0
+	for _, r := range records {
+		if r.Status == downloadRunning {
+			n++
+		}
+	}
+	return n
+}
+
+// downloadButtonLabel 是顶栏按钮文案：进行中显示数量/进度徽标
+// 语义（单条显示百分比，多条显示条数）。
+func downloadButtonLabel(records []downloadRecord) string {
+	var active []downloadRecord
+	for _, r := range records {
+		if r.Status == downloadRunning {
+			active = append(active, r)
+		}
+	}
+	switch len(active) {
+	case 0:
+		return "下载"
+	case 1:
+		if p := active[0].percent(); p >= 0 {
+			return fmt.Sprintf("下载 %d%%", p)
+		}
+		return "下载 · 1"
+	default:
+		return fmt.Sprintf("下载 · %d", len(active))
+	}
+}
+
 // registerDownloads 让 Untrusted 页面也能下载：mygo 对没有
 // OnWillDownload 监听器的 Untrusted 页面会直接取消下载
 // （webview-probe 实测根因），必须注册并给出保存路径。
-func registerDownloads(page *mygo.Page, setStatus func(string)) {
+// 每条下载都进记录列表并自动弹出浮窗，用户立刻知道下到哪。
+func (st *appState) registerDownloads(page *mygo.Page) {
 	page.OnWillDownload(func(e *mygo.DownloadEvent) {
+		now := time.Now()
+		id := fmt.Sprintf("%d-%s", now.UnixNano(), sanitizeDownloadName(e.SuggestedName))
 		path, err := downloadPath(e.SuggestedName)
 		if err != nil {
-			setStatus("下载取消：无法确定保存路径（" + err.Error() + "）")
 			e.PreventDefault()
+			st.downloads.Set(addDownload(st.downloads.Peek(), downloadRecord{
+				ID: id, Name: sanitizeDownloadName(e.SuggestedName), URL: e.URL,
+				Status: downloadFailed, Err: "无法确定保存路径：" + err.Error(),
+				StartedAt: now, FinishedAt: now,
+			}))
+			st.persistDownloads()
+			st.setStatus("下载取消：无法确定保存路径（" + err.Error() + "）")
+			st.showDownloads()
 			return
 		}
 		e.Path = path
-		setStatus("正在下载：" + filepath.Base(path) + "（" + e.URL + "）")
-		// beta.14 的 ControlDownload 提供进度；状态栏显示百分比，
-		// 大文件不再像没反应。
+		st.downloads.Set(addDownload(st.downloads.Peek(), downloadRecord{
+			ID: id, Name: filepath.Base(path), URL: e.URL, Path: path,
+			Status: downloadRunning, StartedAt: now,
+		}))
+		st.persistDownloads()
+		st.setStatus("正在下载：" + filepath.Base(path) + " → " + path)
+		// 下载开始自动弹出浮窗：文件名、保存完整路径、进度一眼可见。
+		st.showDownloads()
+		// beta.14 的 ControlDownload 提供进度（主线程回调）；
+		// 百分比变化才更新记录，避免高频重渲染。
+		lastPercent := -2
 		mygo.ControlDownload(e).OnProgress(func(received, total int64) {
+			percent := -1
 			if total > 0 {
-				setStatus("正在下载：" + filepath.Base(path) +
-					"（" + strconv.FormatInt(received*100/total, 10) + "%）")
+				percent = int(received * 100 / total)
+			}
+			if percent == lastPercent && total > 0 {
+				return
+			}
+			lastPercent = percent
+			if out, ok := updateDownload(st.downloads.Peek(), id, func(r *downloadRecord) {
+				r.Received, r.Total = received, total
+			}); ok {
+				st.downloads.Set(out)
+			}
+			if percent >= 0 {
+				st.setStatus("正在下载：" + filepath.Base(path) +
+					"（" + strconv.Itoa(percent) + "%）→ " + path)
 			}
 		})
 	})
 	page.OnDownloadDone(func(d *mygo.Download) {
+		var size int64
+		if d.Err == nil && d.Path != "" {
+			if info, err := os.Stat(d.Path); err == nil {
+				size = info.Size()
+			}
+		}
+		if out, ok := finishDownload(st.downloads.Peek(), d.Path, d.URL, d.Err, size, time.Now()); ok {
+			st.downloads.Set(out)
+			st.persistDownloads()
+		}
 		if d.Err != nil {
-			setStatus("下载失败：" + d.Err.Error() + "（" + d.URL + "）")
+			st.setStatus("下载失败：" + d.Err.Error() + "（" + d.URL + "）")
 			return
 		}
-		setStatus("下载完成：" + d.Path)
+		st.setStatus("下载完成：" + d.Path)
 	})
 }
 
-func downloadPath(suggested string) (string, error) {
+// persistDownloads 落盘下载记录；失败只记日志，不打断下载。
+func (st *appState) persistDownloads() {
+	if err := saveDownloads(downloadsPath(), st.downloads.Peek()); err != nil {
+		st.logLine("下载记录保存失败：" + err.Error())
+	}
+}
+
+func downloadsDir() string {
 	dir, err := mygo.App.Path(mygo.PathDownloads)
 	if err != nil || dir == "" {
 		home, herr := os.UserHomeDir()
 		if herr != nil {
-			return "", err
+			return ""
 		}
 		dir = filepath.Join(home, "Downloads")
+	}
+	return dir
+}
+
+func downloadPath(suggested string) (string, error) {
+	dir := downloadsDir()
+	if dir == "" {
+		return "", fmt.Errorf("无法确定下载目录")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err

@@ -39,6 +39,13 @@ type appState struct {
 	ready   *ui.Signal[bool]
 	address *ui.Signal[string]
 	status  *ui.Signal[string]
+	// downloads 是下载记录（最新在前），顶栏按钮与浮窗共用；
+	// dlFlyout 懒创建，dlAnchor 是顶栏下载按钮（浮窗锚点）。
+	downloads  *ui.Signal[[]downloadRecord]
+	dlFlyout   *kit.FlyoutHost
+	dlAnchor   ui.Element
+	dlAnchored bool
+	appearance *kit.Appearance
 }
 
 // logLine 把加载事件追加到 exe 同目录 pagepack-app.log（不含凭据），
@@ -92,8 +99,9 @@ func runApp(cfg AppConfig) {
 	// 同名的打包应用互相挡住（与会话隔离同一标识）。
 	mygo.App.SetName(sessionName(cfg))
 	st := &appState{cfg: cfg, ready: ui.NewSignal(false),
-		address: ui.NewSignal(cfg.URL),
-		status:  ui.NewSignal("正在加载 " + cfg.URL + "｜代理：" + cfg.Proxy.summary())}
+		address:   ui.NewSignal(cfg.URL),
+		downloads: ui.NewSignalFunc(loadDownloads(downloadsPath()), nil),
+		status:    ui.NewSignal("正在加载 " + cfg.URL + "｜代理：" + cfg.Proxy.summary())}
 	if cfg.SingleInstance {
 		// 第二次启动时唤醒已有窗口（可能缩在托盘里）。
 		mygo.App.OnSecondInstance(func([]string, string) {
@@ -111,6 +119,7 @@ func runApp(cfg AppConfig) {
 	mygo.App.WhenReady(func() {
 		// 深浅色跟随系统（与构建器一致）。
 		appearance := kit.NewAppearance(mygo.Theme.IsDark(), kit.Neutral)
+		st.appearance = appearance
 		mygo.Theme.OnUpdated(func() { appearance.Dark.Set(mygo.Theme.IsDark()) })
 		win := mygo.NewWindow(kit.WindowOptions(kit.WindowChrome{
 			Title: cfg.Name, Width: cfg.Width, Height: cfg.Height,
@@ -251,7 +260,7 @@ func popupSchemeAllowed(raw string) bool {
 // setupPageHandlers 给一个页面注册下载/代理认证/权限/弹窗处理。
 // 主 WebView 与每个弹窗窗口都要调用：处理器不跨窗口继承。
 func (st *appState) setupPageHandlers(page *mygo.Page) {
-	registerDownloads(page, func(msg string) { st.setStatus(msg) })
+	st.registerDownloads(page)
 	// HTTP 代理认证应答 407（Windows 上 IsProxy 恒 false，靠主机+端口匹配）。
 	page.SetAuthHandler(func(req mygo.AuthRequest) mygo.AuthResponse {
 		p := st.cfg.Proxy
@@ -320,6 +329,7 @@ func (st *appState) view(appearance *kit.Appearance) {
 				},
 				Trailing: func() {
 					kit.BadgeWith("代理："+st.cfg.Proxy.summary(), kit.BadgeOptions{Pill: true})
+					st.downloadsButton()
 					kit.Button("刷新", kit.ButtonOptions{
 						Variant: kit.Secondary, Size: kit.Small,
 						Override: kit.Override{
